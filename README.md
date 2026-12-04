@@ -45,7 +45,7 @@ Full reproducible table in [`BENCHMARK_STUDY.md`](BENCHMARK_STUDY.md), averaged 
 
 ## Verification
 
-- **Dafny 4 (`spec/invariants.dfy`, Z3: 44 verified, 0 errors, 0 `assume`, 0 `{:axiom}`):** Formally proves every algebraic and structural lemma across Sections 2, 3, 3.1, and 4 of `arXiv:2609.33215`:
+- **Dafny 4 (`spec/invariants.dfy`, Z3: 48 verified, 0 errors, 0 `assume`, 0 `{:axiom}`):** Formally proves every algebraic and structural lemma across Sections 2, 3, 3.1, and 4 of `arXiv:2609.33215`:
   1. **Eq. (1) & Small-Row Completion:** `Eq1_SlackImpliesDiscrepancyBound`, `SmallRowCompletionBound`.
   2. **Lemma 1(ii) & 1(iii):** `Lemma1_ii_LargeToMediumInitialSlack` (`sigma >= 6.5`), `Lemma1_iii_FreezingNeverDecreasesSlack` (`s -> s - 1` monotonicity).
   3. **Eq. (3) Spectral Potential Bound:** `Eq3_Rank1QuadraticFormIdentity`, `Eq3_SpectralBoundLimitsDangerousRows` (`lambda <= 1 ==> 8 * |D_t| <= N_t`).
@@ -58,7 +58,7 @@ Full reproducible table in [`BENCHMARK_STUDY.md`](BENCHMARK_STUDY.md), averaged 
 ## Usage
 
 ```bash
-# Formal verification (44 verified, 0 errors)
+# Formal verification (48 verified, 0 errors)
 dafny verify spec/invariants.dfy
 
 # Rust tests and ablation studies

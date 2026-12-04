@@ -6,7 +6,7 @@
 
 ## Verification Scope & Refinement Boundary
 
-1. **Formally verified in Dafny 4 (`spec/invariants.dfy`, Z3: 44 verified, 0 errors, 0 `assume`, 0 `{:axiom}`):**
+1. **Formally verified in Dafny 4 (`spec/invariants.dfy`, Z3: 48 verified, 0 errors, 0 `assume`, 0 `{:axiom}`):**
    - **Eq. (1) & Small-Row Completion:** `Eq1_SlackImpliesDiscrepancyBound`, `SmallRowCompletionBound`.
    - **Lemma 1(ii) & 1(iii):** `Lemma1_ii_LargeToMediumInitialSlack`, `Lemma1_iii_FreezingNeverDecreasesSlack`.
    - **Eq. (3) Spectral Potential Bound:** `Eq3_Rank1QuadraticFormIdentity`, `Eq3_SpectralBoundLimitsDangerousRows` (`lambda <= 1 ==> 8 * |D_t| <= N_t`).

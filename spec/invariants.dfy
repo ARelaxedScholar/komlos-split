@@ -69,46 +69,53 @@ module GuoFangLuCompleteProof {
     else CountAtLeast(xs[..|xs|-1], thresh) + (if xs[|xs|-1] >= thresh then 1 else 0)
   }
 
+  function ThreshSum(xs: seq<real>, thresh: real): real
+    decreases |xs|
+  {
+    if |xs| == 0 then 0.0
+    else ThreshSum(xs[..|xs|-1], thresh) + (if xs[|xs|-1] >= thresh then thresh else 0.0)
+  }
+
+  lemma ThreshSumLeSumReal(xs: seq<real>, thresh: real)
+    requires thresh > 0.0
+    requires forall i :: 0 <= i < |xs| ==> xs[i] >= 0.0
+    ensures ThreshSum(xs, thresh) <= SumReal(xs)
+    decreases |xs|
+  {
+    if |xs| > 0 {
+      ThreshSumLeSumReal(xs[..|xs|-1], thresh);
+    }
+  }
+
+  lemma ThreshSumEqMul(xs: seq<real>, thresh: real)
+    ensures ThreshSum(xs, thresh) == thresh * (CountAtLeast(xs, thresh) as real)
+    decreases |xs|
+  {
+    if |xs| == 0 {
+      assert CountAtLeast(xs, thresh) == 0;
+      assert (0 as real) == 0.0;
+    } else {
+      var n := |xs| - 1;
+      ThreshSumEqMul(xs[..n], thresh);
+      var k := CountAtLeast(xs[..n], thresh);
+      if xs[n] >= thresh {
+        assert CountAtLeast(xs, thresh) == k + 1;
+        assert ((k + 1) as real) == (k as real) + 1.0;
+        assert thresh * ((k as real) + 1.0) == thresh * (k as real) + thresh;
+      } else {
+        assert CountAtLeast(xs, thresh) == k;
+      }
+    }
+  }
+
   // Generic Markov's inequality for finite non-negative sequences (used in Eq. 3, Lemma 3(c), Lemma 3(d)).
   lemma MarkovCountingBound(xs: seq<real>, thresh: real)
     requires thresh > 0.0
     requires forall i :: 0 <= i < |xs| ==> xs[i] >= 0.0
     ensures thresh * (CountAtLeast(xs, thresh) as real) <= SumReal(xs)
-    decreases |xs|
   {
-    if |xs| == 0 {
-      assert CountAtLeast(xs, thresh) == 0;
-      assert (CountAtLeast(xs, thresh) as real) == 0.0;
-      assert thresh * 0.0 == 0.0;
-      assert SumReal(xs) == 0.0;
-    } else {
-      var n := |xs| - 1;
-      MarkovCountingBound(xs[..n], thresh);
-      var k := CountAtLeast(xs[..n], thresh);
-      assert SumReal(xs) == SumReal(xs[..n]) + xs[n];
-      if xs[n] >= thresh {
-        assert CountAtLeast(xs, thresh) == k + 1;
-        assert ((k + 1) as real) == (k as real) + 1.0;
-        calc {
-          thresh * (CountAtLeast(xs, thresh) as real);
-          == thresh * ((k + 1) as real);
-          == thresh * ((k as real) + 1.0);
-          == thresh * (k as real) + thresh * 1.0;
-          == thresh * (k as real) + thresh;
-          <= SumReal(xs[..n]) + xs[n];
-          == SumReal(xs);
-        }
-      } else {
-        assert CountAtLeast(xs, thresh) == k;
-        calc {
-          thresh * (CountAtLeast(xs, thresh) as real);
-          == thresh * (k as real);
-          <= SumReal(xs[..n]);
-          <= SumReal(xs[..n]) + xs[n];
-          == SumReal(xs);
-        }
-      }
-    }
+    ThreshSumLeSumReal(xs, thresh);
+    ThreshSumEqMul(xs, thresh);
   }
 
   lemma NormSqBoundedByDim(x: seq<real>)
@@ -405,10 +412,12 @@ module GuoFangLuCompleteProof {
     var scale := 2000.0 * sqrt_k;
     assert scale > 0.0;
     MulNonNeg(rhs - thresh * r, scale);
-    assert (thresh * r) * scale <= rhs * scale;
-    assert (thresh * r) * scale == (140.0 * sqrt_k) * (lambda * r);
-    assert rhs * scale == 100.0 * (lambda * (N as real));
-    assert (140.0 * sqrt_k) * (lambda * r) <= 100.0 * (lambda * (N as real));
+    calc {
+      (140.0 * sqrt_k) * (lambda * r);
+      == (thresh * r) * scale;
+      <= rhs * scale;
+      == 100.0 * (lambda * (N as real));
+    }
     MulNonNeg(140.0 * sqrt_k - 10000.0, lambda * r);
     assert 10000.0 * (lambda * r) <= (140.0 * sqrt_k) * (lambda * r);
     assert (100.0 * r) * (100.0 * lambda) == 10000.0 * (lambda * r);
