@@ -1,6 +1,6 @@
 {
   "slug": "komlos-split",
-  "timestamp": "2026-12-04T02:54:06.643270+00:00",
+  "timestamp": "2026-12-04T03:43:47.675939+00:00",
   "steps": [
     {
       "name": "alignment_audit",
@@ -23,7 +23,7 @@
       ],
       "returncode": 0,
       "passed": true,
-      "output_tail": "Dafny program verifier finished with 14 verified, 0 errors"
+      "output_tail": "Dafny program verifier finished with 44 verified, 0 errors"
     },
     {
       "name": "cargo_clippy",
@@ -37,7 +37,7 @@
       ],
       "returncode": 0,
       "passed": true,
-      "output_tail": "Checking komlos-split v0.1.0 (/home/user/Documents/theorem-factory/staging/komlos-split)\n    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.24s"
+      "output_tail": "Checking komlos-split v0.1.0 (/home/user/Documents/theorem-factory/staging/komlos-split)\n    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.22s"
     },
     {
       "name": "cargo_test_release",
@@ -48,7 +48,7 @@
       ],
       "returncode": 0,
       "passed": true,
-      "output_tail": "running 3 tests\ntest tests::rejects_non_finite_ieee754_inputs ... ok\ntest tests::beats_random_on_komlos_matrix ... ok\ntest tests::all_algorithms_output_valid_signs ... ok\n\ntest result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s\n\n\nrunning 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n\n   Compiling komlos-split v0.1.0 (/home/user/Documents/theorem-factory/staging/komlos-split)\n    Finished `release` profile [optimized] target(s) in 1.13s\n     Running unittests src/lib.rs (target/release/deps/komlos_split-c525fc841107d4f6)\n   Doc-tests komlos_split"
+      "output_tail": "running 4 tests\ntest tests::rejects_non_finite_ieee754_inputs ... ok\ntest tests::verifies_dafny_theorems_4_and_5_in_ieee754_f64 ... ok\ntest tests::all_algorithms_output_valid_signs ... ok\ntest tests::beats_random_on_komlos_matrix ... ok\n\ntest result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s\n\n\nrunning 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n\n   Compiling komlos-split v0.1.0 (/home/user/Documents/theorem-factory/staging/komlos-split)\n    Finished `release` profile [optimized] target(s) in 1.12s\n     Running unittests src/lib.rs (target/release/deps/komlos_split-c525fc841107d4f6)\n   Doc-tests komlos_split"
     }
   ],
   "verdict": "PASS"

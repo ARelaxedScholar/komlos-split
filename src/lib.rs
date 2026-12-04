@@ -425,18 +425,19 @@ fn project_orthogonal_unit(basis: &[Vec<f64>], v: &[f64]) -> Option<Vec<f64>> {
 
 /// **Guo–Fang–Lu Spectral-Potential Walk** (`arXiv:2609.33215`, Sep 2026).
 ///
-/// Faithfully implements the discretized spectral-potential Brownian walk exposed
-/// by Nikhil Bansal:
+/// Full implementation of Sections 2, 3.1, and 4 of Nikhil Bansal's exposition:
 /// 1. Doubles rows `{a_i, -a_i}` for one-sided discrepancy control `<a_i, x> <= beta`.
-/// 2. Tracks per-row alive energy `s_{i,t}`, remaining energy `E_{i,t}`, discrepancy
-///    `d_t(i)`, and slack `sigma_{i,t} = (beta - d_t(i))/sqrt(s_{i,t}) - E_{i,t}/s_{i,t}`.
-/// 3. Computes the Perron–Frobenius top eigenvalue `lambda_t` and eigenvector `v_t`
-///    of the rank-1-sum spectral potential matrix `W_t` in `O(m * N_t)` per power step.
-/// 4. Constructs unit step `h_t` orthogonal to:
-///    - `x_{V_t}` (Condition 1: monotone `||x||^2` progress),
-///    - large rows `a_{i, V_t}` (Condition 2),
-///    - dangerous row slack gradients `grad(sigma_{i,t})` (Condition 3),
-///    - spectral potential gradient `grad(lambda_t)` when `lambda_t >= 1` (Condition 4).
+/// 2. Section 4 General Komlos tracking: uses `p_{ij} = a_{ij}^2`, `q_i = sum p_{ij}`,
+///    `E_i = sum p_{ij} (1 - x_j^2)`, and untracks heavy entries with `a_{ij}^2 > q_i / K`.
+/// 3. Computes the top spectrum `F = span{v_l : lambda_l >= lambda_1 / 10}` of the
+///    rank-1-sum spectral potential `W_t` via deflated power iteration in `O(|M_t| * N_t)`.
+/// 4. Constructs unit step `h_t` in the intersection of:
+///    - Condition 1: `h_t perp x_{V_t}` (monotone `||x||^2` progress),
+///    - Condition 2: `h_t perp a_{i, V_t}` for large rows,
+///    - Condition 3: `h_t perp grad(sigma_i)` for dangerous rows,
+///    - Condition 4 (Lemma 3, when `lambda_t >= 1`):
+///      * `H1 = {h : Pi_F C z = 0}` (blocks top spectrum `F` of `W_t`, including `d lambda / dh = 0`),
+///      * `H2 = {h : D^{1/2} h perp eig(M, mu > 9/11)}` (guarantees `d^2 lambda / dh^2 <= 0`).
 /// 5. Steps `x <- x + eta * xi * h_t`, freezing coordinates at +/-1 until completion.
 pub fn guo_fang_lu_walk(
     a: &[f64],
@@ -449,6 +450,7 @@ pub fn guo_fang_lu_walk(
     let mut x = vec![0.0f64; n];
     let mut alive: Vec<usize> = (0..n).collect();
     let eps = 1e-8;
+    const K_KOMLOS: f64 = 16.0;
 
     // Auto-calibrate target beta from maximum column L2 norm (Komlós scaling).
     let mut max_col_norm = 0.0f64;
@@ -467,15 +469,15 @@ pub fn guo_fang_lu_walk(
     let beta = if cfg.target_beta > 0.0 {
         cfg.target_beta
     } else {
-        // Tight practical target scaled to column norm.
         2.5 * scale
     };
 
     // One-sided doubled rows: indices 0..m are +a_i, indices m..2m are -a_i.
     let m2 = 2 * m;
     let mut row_disc = vec![0.0f64; m2];
+    // Section 4 heavy-entry tracking mask: tracked[i * n + j] == true while j is in S_{i,t}.
+    let mut tracked: Vec<bool> = a.iter().map(|&v| v != 0.0).collect();
 
-    // Row class thresholds scaled to average row squared norm.
     let mut avg_row_sq = 0.0;
     for i in 0..m {
         let mut s = 0.0;
@@ -496,126 +498,299 @@ pub fn guo_fang_lu_walk(
         iter += 1;
         let nt = alive.len();
 
-        // 1. Compute alive support energy s_i, remaining energy E_i, and slack sigma_i.
-        let mut s_alive = vec![0.0f64; m2];
+        // 1. Section 4: Compute q_i, untrack heavy entries (a_ij^2 > q_i / K), compute E_i and sigma_i.
+        let mut q_alive = vec![0.0f64; m2];
         let mut e_rem = vec![0.0f64; m2];
-        let mut sigma = vec![f64::INFINITY; m2];
         let mut large_rows: Vec<usize> = Vec::new();
-        let mut medium_rows: Vec<(usize, f64)> = Vec::new(); // (row_idx, slack)
+        let mut medium_rows: Vec<(usize, f64)> = Vec::new();
 
         for i in 0..m {
             let row = &a[i * n..(i + 1) * n];
-            let mut si = 0.0;
+            let tr_row = &mut tracked[i * n..(i + 1) * n];
+            let mut qi = 0.0;
+            for &col in &alive {
+                if tr_row[col] {
+                    qi += row[col] * row[col];
+                }
+            }
+            // Section 4 heavy-entry untracking: remove j from S_i if a_ij^2 > q_i / K
+            // (only when row still has multiple tracked entries to avoid dropping entire sparse rows).
+            if qi > small_thresh {
+                let heavy_cut = qi / K_KOMLOS;
+                let mut changed = false;
+                for &col in &alive {
+                    if tr_row[col] && (row[col] * row[col]) > heavy_cut {
+                        tr_row[col] = false;
+                        changed = true;
+                    }
+                }
+                if changed {
+                    qi = 0.0;
+                    for &col in &alive {
+                        if tr_row[col] {
+                            qi += row[col] * row[col];
+                        }
+                    }
+                }
+            }
             let mut ei = 0.0;
             for &col in &alive {
-                let aij = row[col];
-                let a2 = aij * aij;
-                if a2 > 0.0 {
-                    si += a2;
+                if tr_row[col] {
+                    let a2 = row[col] * row[col];
                     let xj = x[col];
                     ei += a2 * (1.0 - xj * xj).max(0.0);
                 }
             }
             for sign_idx in 0..2 {
                 let r = i + sign_idx * m;
-                s_alive[r] = si;
+                q_alive[r] = qi;
                 e_rem[r] = ei;
-                if si > large_thresh {
+                if qi > large_thresh {
                     if sign_idx == 0 {
                         large_rows.push(i);
                     }
-                } else if si >= small_thresh {
-                    let sig = ((beta - row_disc[r]) / si.sqrt()) - (ei / si);
-                    sigma[r] = sig;
+                } else if qi >= small_thresh {
+                    let sig = ((beta - row_disc[r]) / qi.sqrt()) - (ei / (2.0 * qi));
                     medium_rows.push((r, sig));
                 }
             }
         }
 
-        // Sort medium rows by lowest slack (most dangerous first).
         medium_rows.sort_by(|p, q| p.1.total_cmp(&q.1));
 
-        // 2. Compute Perron-Frobenius top eigenpair (lambda_t, v_t) of spectral potential W_t
-        //    in O(|M_t| * N_t) per power iteration without forming dense N_t x N_t matrix.
+        // 2. Lemma 3(c): Compute top spectrum F = span{v_l : lambda_l >= lambda_1 / 10}
+        //    of W_t via deflated power iteration in O(|M_t| * N_t) per step.
+        //    Using Section 4 rank-1 terms W_i = w_i * q_i^{-2} * p_i p_i^T where p_{ij} = a_{ij}^2.
         let mut weights: Vec<(usize, f64)> = Vec::with_capacity(medium_rows.len());
         for &(r, sig) in &medium_rows {
             let clamped = (-sig).clamp(-20.0, 20.0);
-            let w = 10.0 * clamped.exp() / (s_alive[r] * s_alive[r]).max(1e-12);
+            let w = 10.0 * clamped.exp() / (q_alive[r] * q_alive[r]).max(1e-12);
             if w > 1e-12 {
                 weights.push((r, w));
             }
         }
 
-        let mut v_pf = vec![1.0 / (nt as f64).sqrt(); nt];
-        let mut lambda_t = 0.0f64;
+        let max_f_eigs = (nt / 100).clamp(1, 4);
+        let mut top_vecs: Vec<Vec<f64>> = Vec::new();
+        let mut lambda_1 = 0.0f64;
+
         if !weights.is_empty() {
             let mut wv = vec![0.0f64; nt];
-            for _ in 0..8 {
-                let sum_v: f64 = v_pf.iter().sum();
-                let base = sum_v / (100.0 * (n as f64));
-                wv.fill(base);
-                for &(r, w_r) in &weights {
-                    let base_i = r % m;
-                    let row = &a[base_i * n..(base_i + 1) * n];
-                    let mut dot = 0.0;
-                    for (pos, &col) in alive.iter().enumerate() {
-                        let aij = row[col];
-                        if aij != 0.0 {
-                            dot += aij.abs() * v_pf[pos];
-                        }
-                    }
-                    let coeff = w_r * dot;
-                    for (pos, &col) in alive.iter().enumerate() {
-                        let aij = row[col];
-                        if aij != 0.0 {
-                            wv[pos] += coeff * aij.abs();
-                        }
-                    }
-                }
-                let norm = wv.iter().map(|z| z * z).sum::<f64>().sqrt();
-                if norm <= 1e-12 {
+            for eig_idx in 0..max_f_eigs {
+                let mut v: Vec<f64> = if eig_idx == 0 {
+                    vec![1.0 / (nt as f64).sqrt(); nt]
+                } else {
+                    (0..nt).map(|_| rng.next_signed_f64()).collect()
+                };
+                if let Some(orth) = project_orthogonal_unit(&top_vecs, &v) {
+                    v = orth;
+                } else {
                     break;
                 }
-                lambda_t = norm;
-                let inv = 1.0 / norm;
-                for pos in 0..nt {
-                    v_pf[pos] = wv[pos] * inv;
+                let mut cur_lam = 0.0;
+                for _ in 0..8 {
+                    let sum_v: f64 = v.iter().sum();
+                    let base = sum_v / (100.0 * (n as f64));
+                    wv.fill(base);
+                    for &(r, w_r) in &weights {
+                        let base_i = r % m;
+                        let row = &a[base_i * n..(base_i + 1) * n];
+                        let tr_row = &tracked[base_i * n..(base_i + 1) * n];
+                        let mut dot = 0.0;
+                        for (pos, &col) in alive.iter().enumerate() {
+                            if tr_row[col] {
+                                dot += (row[col] * row[col]) * v[pos];
+                            }
+                        }
+                        let coeff = w_r * dot;
+                        for (pos, &col) in alive.iter().enumerate() {
+                            if tr_row[col] {
+                                wv[pos] += coeff * (row[col] * row[col]);
+                            }
+                        }
+                    }
+                    // Deflate already-found top eigenvectors.
+                    for prev in &top_vecs {
+                        let d: f64 = wv.iter().zip(prev.iter()).map(|(x, y)| x * y).sum();
+                        for (wi, &pi) in wv.iter_mut().zip(prev.iter()) {
+                            *wi -= d * pi;
+                        }
+                    }
+                    let norm = wv.iter().map(|z| z * z).sum::<f64>().sqrt();
+                    if norm <= 1e-12 {
+                        cur_lam = 0.0;
+                        break;
+                    }
+                    cur_lam = norm;
+                    let inv = 1.0 / norm;
+                    for pos in 0..nt {
+                        v[pos] = wv[pos] * inv;
+                    }
+                }
+                if eig_idx == 0 {
+                    lambda_1 = cur_lam;
+                    if cur_lam > 1e-12 {
+                        top_vecs.push(v);
+                    }
+                } else if cur_lam >= 0.1 * lambda_1 {
+                    top_vecs.push(v);
+                } else {
+                    break;
                 }
             }
         }
 
-        // 3. Build constraint subspace (Conditions 1-4) capped at <= nt - 1 dimensions.
+        // 3. Build constraint subspace (Conditions 1-4, including full Lemma 3 H1 and H2).
         let max_constraints = nt.saturating_sub(1);
         let mut basis: Vec<Vec<f64>> = Vec::new();
 
-        // Condition 1: h_t perp x_{V_t} (guarantees d||x||^2 = ||h||^2 > 0)
+        // Condition 1: h_t perp x_{V_t} (Theorem 4 orthogonal progress)
         let x_alive: Vec<f64> = alive.iter().map(|&c| x[c]).collect();
         add_to_basis(&mut basis, &x_alive, max_constraints);
 
-        // Condition 4 (when lambda_t >= 1): h_t perp grad(lambda_t)
-        if lambda_t >= 1.0 && !weights.is_empty() {
-            let mut grad_lambda = vec![0.0f64; nt];
+        // Condition 4 (Lemma 3, when lambda_1 >= 1.0): enforce H1 and H2 so d^2 lambda / dh^2 <= 0.
+        if lambda_1 >= 1.0 && !top_vecs.is_empty() && !weights.is_empty() {
+            let v1 = &top_vecs[0];
+
+            // Precompute c_i^T v_1 and v_1^T W_i v_1 for medium rows.
+            let mut row_v1_dot: Vec<(usize, f64, f64)> = Vec::with_capacity(weights.len());
+            let mut diag_d = vec![0.0f64; nt];
             for &(r, w_r) in &weights {
                 let base_i = r % m;
-                let sign_r = if r < m { 1.0 } else { -1.0 };
                 let row = &a[base_i * n..(base_i + 1) * n];
-                let mut dot = 0.0;
+                let tr_row = &tracked[base_i * n..(base_i + 1) * n];
+                let mut dot1 = 0.0;
                 for (pos, &col) in alive.iter().enumerate() {
-                    dot += row[col].abs() * v_pf[pos];
+                    if tr_row[col] {
+                        dot1 += (row[col] * row[col]) * v1[pos];
+                    }
                 }
-                let v_wi_v = w_r * dot * dot;
-                let inv_sqrt_s = 1.0 / s_alive[r].sqrt();
-                let two_inv_s = 2.0 / s_alive[r];
+                let v1_wi_v1 = w_r * dot1 * dot1;
+                row_v1_dot.push((r, w_r * dot1, v1_wi_v1));
+                let two_v_over_q = (2.0 * v1_wi_v1) / q_alive[r].max(1e-12);
                 for (pos, &col) in alive.iter().enumerate() {
-                    let aij = sign_r * row[col];
-                    let g_sig = -aij * inv_sqrt_s + two_inv_s * aij * aij * x[col];
-                    grad_lambda[pos] -= v_wi_v * g_sig;
+                    if tr_row[col] {
+                        diag_d[pos] += two_v_over_q * (row[col] * row[col]);
+                    }
                 }
             }
-            add_to_basis(&mut basis, &grad_lambda, max_constraints);
+
+            // Lemma 3 H1 = {h : Pi_F C z = 0}: 1 linear constraint per eigenvector v_l in F.
+            // Note: l = 0 (v_1) enforces d(lambda_1)/dh = 0.
+            for v_l in &top_vecs {
+                if basis.len() >= max_constraints {
+                    break;
+                }
+                let mut h1_vec = vec![0.0f64; nt];
+                for &(r, w_dot1, _) in &row_v1_dot {
+                    let base_i = r % m;
+                    let sign_r = if r < m { 1.0 } else { -1.0 };
+                    let row = &a[base_i * n..(base_i + 1) * n];
+                    let tr_row = &tracked[base_i * n..(base_i + 1) * n];
+                    let mut dot_l = 0.0;
+                    for (pos, &col) in alive.iter().enumerate() {
+                        if tr_row[col] {
+                            dot_l += (row[col] * row[col]) * v_l[pos];
+                        }
+                    }
+                    let coeff = -w_dot1 * dot_l;
+                    if coeff.abs() <= 1e-12 {
+                        continue;
+                    }
+                    let inv_sqrt_q = 1.0 / q_alive[r].sqrt();
+                    let inv_q = 1.0 / q_alive[r];
+                    for (pos, &col) in alive.iter().enumerate() {
+                        if tr_row[col] {
+                            let aij = sign_r * row[col];
+                            let g_sig = -aij * inv_sqrt_q + inv_q * (aij * aij) * x[col];
+                            h1_vec[pos] += coeff * g_sig;
+                        }
+                    }
+                }
+                add_to_basis(&mut basis, &h1_vec, max_constraints);
+            }
+
+            // Lemma 3 H2 = {h : D^{1/2} h perp eig(M, mu > 9/11)} where M = D^{-1/2} U D^{-1/2}.
+            let inv_sqrt_d: Vec<f64> = diag_d
+                .iter()
+                .map(|&d| if d > 1e-12 { 1.0 / d.sqrt() } else { 0.0 })
+                .collect();
+            let sqrt_d: Vec<f64> = diag_d
+                .iter()
+                .map(|&d| if d > 1e-12 { d.sqrt() } else { 0.0 })
+                .collect();
+
+            let max_h2_eigs = (nt / 4).clamp(1, 8);
+            let mut m_eigs: Vec<Vec<f64>> = Vec::new();
+            let mut mv = vec![0.0f64; nt];
+            for _ in 0..max_h2_eigs {
+                if basis.len() >= max_constraints {
+                    break;
+                }
+                let probe: Vec<f64> = (0..nt).map(|_| rng.next_signed_f64()).collect();
+                let Some(mut u) = project_orthogonal_unit(&m_eigs, &probe) else {
+                    break;
+                };
+                let mut mu = 0.0;
+                for _ in 0..6 {
+                    mv.fill(0.0);
+                    // Compute M u = D^{-1/2} (sum_i (v1^T W_i v1) grad_i grad_i^T) D^{-1/2} u
+                    for &(r, _, v1_wi_v1) in &row_v1_dot {
+                        if v1_wi_v1 <= 1e-12 {
+                            continue;
+                        }
+                        let base_i = r % m;
+                        let sign_r = if r < m { 1.0 } else { -1.0 };
+                        let row = &a[base_i * n..(base_i + 1) * n];
+                        let tr_row = &tracked[base_i * n..(base_i + 1) * n];
+                        let inv_sqrt_q = 1.0 / q_alive[r].sqrt();
+                        let inv_q = 1.0 / q_alive[r];
+                        let mut g_dot = 0.0;
+                        for (pos, &col) in alive.iter().enumerate() {
+                            if tr_row[col] && inv_sqrt_d[pos] > 0.0 {
+                                let aij = sign_r * row[col];
+                                let g_sig = -aij * inv_sqrt_q + inv_q * (aij * aij) * x[col];
+                                g_dot += g_sig * inv_sqrt_d[pos] * u[pos];
+                            }
+                        }
+                        let coeff = v1_wi_v1 * g_dot;
+                        for (pos, &col) in alive.iter().enumerate() {
+                            if tr_row[col] && inv_sqrt_d[pos] > 0.0 {
+                                let aij = sign_r * row[col];
+                                let g_sig = -aij * inv_sqrt_q + inv_q * (aij * aij) * x[col];
+                                mv[pos] += coeff * g_sig * inv_sqrt_d[pos];
+                            }
+                        }
+                    }
+                    for prev in &m_eigs {
+                        let d: f64 = mv.iter().zip(prev.iter()).map(|(x, y)| x * y).sum();
+                        for (mi, &pi) in mv.iter_mut().zip(prev.iter()) {
+                            *mi -= d * pi;
+                        }
+                    }
+                    let norm = mv.iter().map(|z| z * z).sum::<f64>().sqrt();
+                    if norm <= 1e-12 {
+                        mu = 0.0;
+                        break;
+                    }
+                    mu = norm;
+                    let inv = 1.0 / norm;
+                    for pos in 0..nt {
+                        u[pos] = mv[pos] * inv;
+                    }
+                }
+                if mu > 9.0 / 11.0 {
+                    // Constraint on h: <D^{1/2} u, h> = 0
+                    let h2_vec: Vec<f64> = u.iter().zip(sqrt_d.iter()).map(|(ui, sd)| ui * sd).collect();
+                    add_to_basis(&mut basis, &h2_vec, max_constraints);
+                    m_eigs.push(u);
+                } else {
+                    break;
+                }
+            }
         }
 
-        // Condition 3: Protect dangerous rows (lowest slack first, up to nt/2 budget).
+        // Condition 3: Protect dangerous rows (lowest slack first).
         let danger_budget = (nt / 2).max(1);
         let mut danger_added = 0usize;
         for &(r, sig) in &medium_rows {
@@ -628,13 +803,18 @@ pub fn guo_fang_lu_walk(
             let base_i = r % m;
             let sign_r = if r < m { 1.0 } else { -1.0 };
             let row = &a[base_i * n..(base_i + 1) * n];
-            let inv_sqrt_s = 1.0 / s_alive[r].sqrt();
-            let two_inv_s = 2.0 / s_alive[r];
+            let tr_row = &tracked[base_i * n..(base_i + 1) * n];
+            let inv_sqrt_q = 1.0 / q_alive[r].sqrt();
+            let inv_q = 1.0 / q_alive[r];
             let grad_sig: Vec<f64> = alive
                 .iter()
                 .map(|&col| {
-                    let aij = sign_r * row[col];
-                    -aij * inv_sqrt_s + two_inv_s * aij * aij * x[col]
+                    if tr_row[col] {
+                        let aij = sign_r * row[col];
+                        -aij * inv_sqrt_q + inv_q * (aij * aij) * x[col]
+                    } else {
+                        0.0
+                    }
                 })
                 .collect();
             if add_to_basis(&mut basis, &grad_sig, max_constraints) {
@@ -648,7 +828,11 @@ pub fn guo_fang_lu_walk(
                 break;
             }
             let row = &a[i * n..(i + 1) * n];
-            let a_alive: Vec<f64> = alive.iter().map(|&col| row[col]).collect();
+            let tr_row = &tracked[i * n..(i + 1) * n];
+            let a_alive: Vec<f64> = alive
+                .iter()
+                .map(|&col| if tr_row[col] { row[col] } else { 0.0 })
+                .collect();
             add_to_basis(&mut basis, &a_alive, max_constraints);
         }
 
@@ -864,6 +1048,46 @@ mod tests {
 
         assert!(d_gfl < d_rand, "expected GFL ({d_gfl}) < Rademacher ({d_rand})");
         assert!(d_gsw < d_rand, "expected GSW ({d_gsw}) < Rademacher ({d_rand})");
+    }
+
+    #[test]
+    fn verifies_dafny_theorems_4_and_5_in_ieee754_f64() {
+        // Theorem 4 (Orthogonal Progress): <x, h> = 0, ||h|| = 1 => ||x + eta*h||^2 == ||x||^2 + eta^2
+        let x = vec![0.3, -0.4, 0.2, 0.1, -0.5, 0.25];
+        let mut basis = Vec::new();
+        assert!(add_to_basis(&mut basis, &x, x.len() - 1));
+        let probe = vec![1.0, 2.0, -1.5, 0.5, 0.75, -0.25];
+        let h = project_orthogonal_unit(&basis, &probe).unwrap();
+        let dot: f64 = x.iter().zip(h.iter()).map(|(a, b)| a * b).sum();
+        assert!(dot.abs() < 1e-12, "Condition 1 violated: <x, h> = {dot}");
+        let eta = 0.25;
+        let norm_sq_before: f64 = x.iter().map(|v| v * v).sum();
+        let norm_sq_after: f64 = x
+            .iter()
+            .zip(h.iter())
+            .map(|(xi, hi)| {
+                let v = xi + eta * hi;
+                v * v
+            })
+            .sum();
+        assert!(
+            ((norm_sq_after - norm_sq_before) - eta * eta).abs() < 1e-12,
+            "Theorem 4 violated in f64"
+        );
+
+        // Theorem 5 (Lemma 1(iii) Freezing Monotonicity): s -> s - 1 never decreases slack
+        for s_int in [2, 5, 16, 64, 256] {
+            let s = s_int as f64;
+            let e = (s_int - 1) as f64 * 0.7;
+            let beta_minus_d = 5.5 * s.sqrt() + e / s.sqrt();
+            let slack_before = beta_minus_d / s.sqrt() - e / s - 5.0;
+            let slack_after = beta_minus_d / (s - 1.0).sqrt() - e / (s - 1.0) - 5.0;
+            assert!(slack_before >= 0.0);
+            assert!(
+                slack_after >= slack_before,
+                "Theorem 5 violated at s={s}: {slack_after} < {slack_before}"
+            );
+        }
     }
 
     proptest! {

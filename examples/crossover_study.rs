@@ -55,7 +55,7 @@ fn gen_prefix_adversarial(m: usize, n: usize, seed: u64) -> Vec<f64> {
     // Second half of rows: sparse random +/-1 constraints.
     for i in half..m {
         for j in 0..n {
-            if (rng.next_u64() % 8) == 0 {
+            if rng.next_u64().is_multiple_of(8) {
                 raw[i * n + j] = if (rng.next_u64() & 1) == 0 { 1.0 } else { -1.0 };
             }
         }

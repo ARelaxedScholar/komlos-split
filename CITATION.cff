@@ -1,9 +1,21 @@
 cff-version: 1.2.0
-message: "If you use komlos-split, please cite the primary 2026 Guo-Fang-Lu / Bansal Komlos discrepancy papers and foundational discrepancy theory references below."
+message: "If you use komlos-split, please cite the primary 2026 Guo-Fang-Lu and Bansal Komlos discrepancy papers and foundational references below."
 title: "komlos-split"
 version: "0.1.0"
 license: MIT
 references:
+  - type: article
+    title: "Vector balancing in polynomial time"
+    authors:
+      - family-names: "Guo"
+        given-names: "S."
+      - family-names: "Fang"
+        given-names: "E. X."
+      - family-names: "Lu"
+        given-names: "J."
+    year: 2026
+    url: "https://arxiv.org/abs/2609.23540"
+    notes: "Primary polynomial-time spectral-potential Brownian walk algorithm for Komlos discrepancy."
   - type: article
     title: "On the Guo-Fang-Lu Algorithm for Komlos Discrepancy"
     authors:
@@ -11,7 +23,36 @@ references:
         given-names: "Nikhil"
     year: 2026
     url: "https://arxiv.org/abs/2609.33215"
-    notes: "Exposition of the polynomial-time spectral-potential Brownian walk algorithm of Guo, Fang, and Lu for Komlos discrepancy."
+    notes: "Simplified exposition of Guo-Fang-Lu (Sections 2-4) implemented and formally verified in this repository."
+  - type: article
+    title: "Vector balancing via directional total variation"
+    authors:
+      - family-names: "Guo"
+        given-names: "S."
+      - family-names: "Fang"
+        given-names: "E. X."
+      - family-names: "Lu"
+        given-names: "J."
+    year: 2026
+    url: "https://arxiv.org/abs/2609.11189"
+  - type: article
+    title: "The Komlos conjecture for complex discrepancy"
+    authors:
+      - family-names: "Guillen"
+        given-names: "N."
+      - family-names: "Kobzar"
+        given-names: "V. A."
+    year: 2026
+    url: "https://arxiv.org/abs/2609.15071"
+  - type: article
+    title: "Discrepancy and Fisher information"
+    authors:
+      - family-names: "Smirnov"
+        given-names: "G."
+      - family-names: "Vershynin"
+        given-names: "R."
+    year: 2026
+    url: "https://arxiv.org/abs/2605.13107"
   - type: article
     title: "Decoupling via Affine Spectral-Independence: Beck-Fiala and Komlos Bounds Beyond Banaszczyk"
     authors:
@@ -21,7 +62,6 @@ references:
         given-names: "Haotian"
     year: 2025
     url: "https://arxiv.org/abs/2508.03961"
-    notes: "First asymptotic improvement over Banaszczyk's O(sqrt(log n)) Komlos bound."
   - type: article
     title: "The Gram-Schmidt Walk: A Cure for the Banaszczyk Blues"
     authors:
@@ -35,7 +75,6 @@ references:
         given-names: "Shachar"
     year: 2018
     journal: "STOC 2018"
-    notes: "Prior state-of-the-art constructive discrepancy walk (implemented as baseline)."
   - type: article
     title: "Balancing Vectors and Gaussian Measures of n-Dimensional Convex Bodies"
     authors:

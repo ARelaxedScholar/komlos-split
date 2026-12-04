@@ -143,7 +143,7 @@ fn main() {
     md.push_str(
         "Head-to-head comparison of **Guo–Fang–Lu Spectral-Potential Walk (`arXiv:2609.33215`)** against **Rademacher Random Signs**, **Greedy**, and **Gram–Schmidt Walk (STOC 2018)** across 5 trials per regime (lower `||Ax||_inf` is better).\n\n",
     );
-    md.push_str("| Matrix Family | Rademacher `||Ax||_inf` | Greedy `||Ax||_inf` | Gram-Schmidt `||Ax||_inf` | Guo-Fang-Lu `||Ax||_inf` | Time: Greedy / GSW / GFL |\n");
+    md.push_str("| Matrix Family | Rademacher ‖Ax‖∞ | Greedy ‖Ax‖∞ | Gram–Schmidt ‖Ax‖∞ | Guo–Fang–Lu ‖Ax‖∞ | Time: Greedy / GSW / GFL |\n");
     md.push_str("|---|---:|---:|---:|---:|---:|\n");
 
     md.push_str(&eval_family("Komlós dense", 32, 64, 5, |s| gen_komlos(32, 64, s)));
