@@ -76,19 +76,25 @@ module GuoFangLuCompleteProof {
     ensures thresh * (CountAtLeast(xs, thresh) as real) <= SumReal(xs)
     decreases |xs|
   {
-    if |xs| > 0 {
+    if |xs| == 0 {
+      assert CountAtLeast(xs, thresh) == 0;
+      assert (CountAtLeast(xs, thresh) as real) == 0.0;
+      assert thresh * 0.0 == 0.0;
+      assert SumReal(xs) == 0.0;
+    } else {
       var n := |xs| - 1;
       MarkovCountingBound(xs[..n], thresh);
-      var c := CountAtLeast(xs[..n], thresh) as real;
-      assert thresh * c <= SumReal(xs[..n]);
+      var k := CountAtLeast(xs[..n], thresh);
+      var c := k as real;
       assert xs[n] >= 0.0;
       if xs[n] >= thresh {
-        assert CountAtLeast(xs, thresh) as real == c + 1.0;
+        assert CountAtLeast(xs, thresh) == k + 1;
+        assert ((k + 1) as real) == c + 1.0;
         assert thresh * (c + 1.0) == thresh * c + thresh;
-        assert thresh * (c + 1.0) <= SumReal(xs[..n]) + xs[n];
+        assert thresh * (CountAtLeast(xs, thresh) as real) <= SumReal(xs[..n]) + xs[n];
       } else {
-        assert CountAtLeast(xs, thresh) as real == c;
-        assert thresh * c <= SumReal(xs[..n]) + xs[n];
+        assert CountAtLeast(xs, thresh) == k;
+        assert thresh * (CountAtLeast(xs, thresh) as real) <= SumReal(xs[..n]) + xs[n];
       }
     }
   }
@@ -98,7 +104,10 @@ module GuoFangLuCompleteProof {
     ensures NormSq(x) <= |x| as real
     decreases |x|
   {
-    if |x| > 0 {
+    if |x| == 0 {
+      assert NormSq(x) == 0.0;
+      assert (|x| as real) == 0.0;
+    } else {
       var n := |x| - 1;
       NormSqBoundedByDim(x[..n]);
       var v := x[n];
@@ -115,6 +124,8 @@ module GuoFangLuCompleteProof {
         assert v * v == u * u;
       }
       assert v * v <= 1.0;
+      assert (|x| as real) == (n as real) + 1.0;
+      assert NormSq(x) == NormSq(x[..n]) + v * v;
     }
   }
 
@@ -260,12 +271,10 @@ module GuoFangLuCompleteProof {
   // ==========================================================================
   // EQ. (3): Spectral Potential Bound `lambda <= 1 ==> 8 * |D_t| <= N_t`
   // ==========================================================================
-  lemma Eq3_Rank1QuadraticFormIdentity(w_i: real, s_i: real)
-    requires s_i > 0.0 && s_i * s_i > 0.0
-    ensures (w_i / (s_i * s_i)) * (s_i * s_i) == w_i
-  {
-    assert s_i * s_i > 0.0;
-  }
+  lemma Eq3_Rank1QuadraticFormIdentity(w_i: real, s_i: real, s2: real)
+    requires s_i > 0.0 && s2 == s_i * s_i && s2 > 0.0
+    ensures (w_i / s2) * s2 == w_i
+  {}
 
   lemma Eq3_SpectralBoundLimitsDangerousRows(weights: seq<real>, lambda: real, N: nat)
     requires forall i :: 0 <= i < |weights| ==> weights[i] >= 0.0
