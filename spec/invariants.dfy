@@ -79,7 +79,17 @@ module GuoFangLuCompleteProof {
     if |xs| > 0 {
       var n := |xs| - 1;
       MarkovCountingBound(xs[..n], thresh);
+      var c := CountAtLeast(xs[..n], thresh) as real;
+      assert thresh * c <= SumReal(xs[..n]);
       assert xs[n] >= 0.0;
+      if xs[n] >= thresh {
+        assert CountAtLeast(xs, thresh) as real == c + 1.0;
+        assert thresh * (c + 1.0) == thresh * c + thresh;
+        assert thresh * (c + 1.0) <= SumReal(xs[..n]) + xs[n];
+      } else {
+        assert CountAtLeast(xs, thresh) as real == c;
+        assert thresh * c <= SumReal(xs[..n]) + xs[n];
+      }
     }
   }
 
@@ -93,10 +103,16 @@ module GuoFangLuCompleteProof {
       NormSqBoundedByDim(x[..n]);
       var v := x[n];
       if v >= 0.0 {
-        assert v * v <= 1.0 * v <= 1.0;
+        MulNonNeg(1.0 - v, v);
+        assert (1.0 - v) * v == v - v * v;
+        assert v * v <= v <= 1.0;
       } else {
-        assert (-v) * (-v) <= 1.0 * (-v) <= 1.0;
-        assert v * v == (-v) * (-v);
+        var u := -v;
+        assert 0.0 <= u <= 1.0;
+        MulNonNeg(1.0 - u, u);
+        assert (1.0 - u) * u == u - u * u;
+        assert u * u <= u <= 1.0;
+        assert v * v == u * u;
       }
       assert v * v <= 1.0;
     }
@@ -233,7 +249,10 @@ module GuoFangLuCompleteProof {
     assert denom < 2.0 * s * sqrt_s;
     assert 2.0 * s * sqrt_s <= s * beta_minus_d;
     assert (1.0 / s) * (s * denom) == denom;
-    assert gain * (s * denom) == s * (gain * denom) == s * beta_minus_d;
+    var gd := gain * denom;
+    assert gd == beta_minus_d;
+    assert gain * (s * denom) == s * gd;
+    assert gain * (s * denom) == s * beta_minus_d;
     CancelPosLe(1.0 / s, gain, s * denom);
     assert gain >= 1.0 / s;
   }
@@ -242,9 +261,11 @@ module GuoFangLuCompleteProof {
   // EQ. (3): Spectral Potential Bound `lambda <= 1 ==> 8 * |D_t| <= N_t`
   // ==========================================================================
   lemma Eq3_Rank1QuadraticFormIdentity(w_i: real, s_i: real)
-    requires s_i > 0.0
+    requires s_i > 0.0 && s_i * s_i > 0.0
     ensures (w_i / (s_i * s_i)) * (s_i * s_i) == w_i
-  {}
+  {
+    assert s_i * s_i > 0.0;
+  }
 
   lemma Eq3_SpectralBoundLimitsDangerousRows(weights: seq<real>, lambda: real, N: nat)
     requires forall i :: 0 <= i < |weights| ==> weights[i] >= 0.0
@@ -266,7 +287,12 @@ module GuoFangLuCompleteProof {
     decreases |sizes|
   {
     if |sizes| > 0 {
-      LargeRowIncidencesLowerBound(sizes[..|sizes|-1], k);
+      var n := |sizes| - 1;
+      LargeRowIncidencesLowerBound(sizes[..n], k);
+      assert |sizes| == n + 1;
+      assert 16 * k * (n + 1) == 16 * k * n + 16 * k;
+      assert sizes[n] >= 16 * k;
+      assert SumNat(sizes) == SumNat(sizes[..n]) + sizes[n];
     }
   }
 
@@ -278,6 +304,13 @@ module GuoFangLuCompleteProof {
   {
     LargeRowIncidencesLowerBound(sizes, k);
     assert 16 * k * |sizes| <= 2 * k * N;
+    if 8 * |sizes| > N {
+      var diff := 8 * |sizes| - N;
+      assert diff >= 1;
+      assert 2 * k * diff >= 2;
+      assert 16 * k * |sizes| == 2 * k * N + 2 * k * diff;
+      assert false;
+    }
   }
 
   lemma Lemma2b_StepDirectionExists(
