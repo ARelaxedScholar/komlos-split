@@ -29,6 +29,27 @@ def test_split_ab_pandas_beats_random_smd():
     assert report.max_smd < 0.15
 
 
+def test_train_val_custom_ratio_80_20():
+    rng = np.random.default_rng(21)
+    df = pd.DataFrame(rng.normal(size=(250, 16)), columns=[f"c{i}" for i in range(16)])
+    train, val, report = komlos_split.train_val_split(df, train_size=0.8, seed=42, return_report=True)
+    assert len(train) + len(val) == 250
+    # Target is ~200 train / ~50 val
+    assert 185 <= len(train) <= 215
+    assert report.max_smd < report.random_max_smd
+
+
+@pytest.mark.parametrize("k", [3, 4, 5])
+def test_split_k_multi_arm_beats_random(k):
+    rng = np.random.default_rng(100 + k)
+    n, m = 240, 12
+    df = pd.DataFrame(rng.normal(size=(n, m)), columns=[f"f{i}" for i in range(m)])
+    groups, report = komlos_split.split_k(df, k=k, seed=42, return_report=True)
+    assert len(groups) == k
+    assert sum(len(g) for g in groups) == n
+    assert report.max_pairwise_smd < report.random_max_pairwise_smd
+
+
 def test_split_ab_auto_routes_tall_matrix_to_gfl():
     rng = np.random.default_rng(11)
     x = rng.normal(size=(32, 160))  # n_features = 5 * n_samples -> routes to gfl

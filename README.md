@@ -63,12 +63,20 @@ Works directly on **pandas DataFrames**, **Polars DataFrames**, **NumPy arrays**
 import pandas as pd
 import komlos_split
 
+# 1. Two-way A/B split (50/50)
 control, treatment, report = komlos_split.split_ab(
     df,                       # pandas / Polars DataFrame or 2D NumPy array
     method="auto",            # auto-routes: gfl for m >= 4n, gsw for n > m
     return_report=True,
 )
 print(report.summary())
+
+# 2. Custom-ratio train/val split (e.g., 80/20)
+train, val, tv_report = komlos_split.train_val_split(df, train_size=0.8, return_report=True)
+
+# 3. Multi-arm A/B/C/D or k-fold CV (any k >= 2: 3, 4, 5, ...)
+groups, k_report = komlos_split.split_k(df, k=4, return_report=True)
+print(k_report.summary())
 ```
 
 Verified output from `examples/ab_test_demo.py` (256 users × 24 mixed covariates, 20 simulated A/B trials):

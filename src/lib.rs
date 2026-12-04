@@ -216,9 +216,24 @@ fn solve_spd(g: &[f64], rhs: &[f64], k: usize) -> Vec<f64> {
 /// minimizing `||A_V u||_2^2`, and moves to the boundary +/-1 with zero-mean
 /// randomized step size so at least one coordinate freezes every iteration.
 pub fn gram_schmidt_walk(a: &[f64], m: usize, n: usize, seed: u64) -> Result<Vec<i8>, &'static str> {
+    gram_schmidt_walk_with_ratio(a, m, n, 0.5, seed)
+}
+
+/// Gram–Schmidt Walk starting from fractional point `x_0 = (2 * ratio - 1) * 1`
+/// for arbitrary split ratios `ratio in (0, 1)` (e.g., 0.8 for 80/20 train/val).
+pub fn gram_schmidt_walk_with_ratio(
+    a: &[f64],
+    m: usize,
+    n: usize,
+    ratio: f64,
+    seed: u64,
+) -> Result<Vec<i8>, &'static str> {
     validate_matrix(a, m, n)?;
+    if !ratio.is_finite() || ratio <= 0.0 || ratio >= 1.0 {
+        return Err("ratio must be strictly between 0.0 and 1.0");
+    }
     let mut rng = Rng64::new(seed);
-    let mut x = vec![0.0f64; n];
+    let mut x = vec![2.0 * ratio - 1.0; n];
     let mut alive: Vec<usize> = (0..n).collect();
     let eps = 1e-9;
 
@@ -361,6 +376,8 @@ pub struct GflConfig {
     pub step_size: f64,
     /// Slack threshold `sigma_crit` below which a medium row is marked dangerous.
     pub danger_slack: f64,
+    /// Target fraction of `+1` assignments in `(0, 1)` (default `0.5` -> `x_0 = 0`).
+    pub ratio: f64,
     /// Deterministic PRNG seed for initial subspace direction sampling.
     pub seed: u64,
 }
@@ -371,6 +388,7 @@ impl Default for GflConfig {
             target_beta: 0.0,
             step_size: 2.0,
             danger_slack: 0.5,
+            ratio: 0.5,
             seed: 42,
         }
     }
@@ -446,8 +464,12 @@ pub fn guo_fang_lu_walk(
     cfg: GflConfig,
 ) -> Result<Vec<i8>, &'static str> {
     validate_matrix(a, m, n)?;
+    if !cfg.ratio.is_finite() || cfg.ratio <= 0.0 || cfg.ratio >= 1.0 {
+        return Err("cfg.ratio must be strictly between 0.0 and 1.0");
+    }
     let mut rng = Rng64::new(cfg.seed);
-    let mut x = vec![0.0f64; n];
+    let x0_val = 2.0 * cfg.ratio - 1.0;
+    let mut x = vec![x0_val; n];
     let mut alive: Vec<usize> = (0..n).collect();
     let eps = 1e-8;
     const K_KOMLOS: f64 = 16.0;
@@ -473,6 +495,7 @@ pub fn guo_fang_lu_walk(
     };
 
     // One-sided doubled rows: indices 0..m are +a_i, indices m..2m are -a_i.
+    // Track discrepancy relative to starting point x_0 (so d_0(i) = <a_i, x - x_0> = 0).
     let m2 = 2 * m;
     let mut row_disc = vec![0.0f64; m2];
     // Section 4 heavy-entry tracking mask: tracked[i * n + j] == true while j is in S_{i,t}.
@@ -972,10 +995,18 @@ pub fn guo_fang_lu_walk(
 
 #[cfg(feature = "python")]
 #[pyfunction]
-#[pyo3(signature = (a, m, n, step_size = 0.15, seed = 42))]
-fn py_guo_fang_lu(a: Vec<f64>, m: usize, n: usize, step_size: f64, seed: u64) -> PyResult<Vec<i8>> {
+#[pyo3(signature = (a, m, n, step_size = 2.0, seed = 42, ratio = 0.5))]
+fn py_guo_fang_lu(
+    a: Vec<f64>,
+    m: usize,
+    n: usize,
+    step_size: f64,
+    seed: u64,
+    ratio: f64,
+) -> PyResult<Vec<i8>> {
     let cfg = GflConfig {
         step_size,
+        ratio,
         seed,
         ..GflConfig::default()
     };
@@ -984,9 +1015,16 @@ fn py_guo_fang_lu(a: Vec<f64>, m: usize, n: usize, step_size: f64, seed: u64) ->
 
 #[cfg(feature = "python")]
 #[pyfunction]
-#[pyo3(signature = (a, m, n, seed = 42))]
-fn py_gram_schmidt_walk(a: Vec<f64>, m: usize, n: usize, seed: u64) -> PyResult<Vec<i8>> {
-    gram_schmidt_walk(&a, m, n, seed).map_err(pyo3::exceptions::PyValueError::new_err)
+#[pyo3(signature = (a, m, n, seed = 42, ratio = 0.5))]
+fn py_gram_schmidt_walk(
+    a: Vec<f64>,
+    m: usize,
+    n: usize,
+    seed: u64,
+    ratio: f64,
+) -> PyResult<Vec<i8>> {
+    gram_schmidt_walk_with_ratio(&a, m, n, ratio, seed)
+        .map_err(pyo3::exceptions::PyValueError::new_err)
 }
 
 #[cfg(feature = "python")]
