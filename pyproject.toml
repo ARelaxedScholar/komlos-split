@@ -1,0 +1,15 @@
+[build-system]
+requires = ["maturin>=1.7,<2.0"]
+build-backend = "maturin"
+
+[project]
+name = "komlos-split"
+version = "0.1.0"
+description = "Komlos discrepancy rounding (Guo-Fang-Lu spectral-potential walk, arXiv:2609.33215) in Rust + Python"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+
+[tool.maturin]
+features = ["python"]
+python-source = "python"
+module-name = "komlos_split._komlos_split"

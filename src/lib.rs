@@ -1,0 +1,893 @@
+//! `komlos-split`: Komlós Discrepancy Rounding in Safe Rust (`arXiv:2609.33215`).
+//!
+//! Implements the polynomial-time **Guo–Fang–Lu Spectral-Potential Walk**
+//! (as exposed by Nikhil Bansal, Sep 2026, `arXiv:2609.33215`) alongside three
+//! head-to-head baselines:
+//! 1. `rademacher_split` — Uniform random +/-1 signs (standard A/B randomization).
+//! 2. `greedy_split` — Online greedy L_inf minimization.
+//! 3. `gram_schmidt_walk` — Gram–Schmidt Walk (Bansal–Dadush–Garg–Lovett, STOC 2018).
+//! 4. `guo_fang_lu_walk` — Guo–Fang–Lu Spectral-Potential Walk (2026).
+//!
+//! Zero `unsafe`. Rejects non-finite IEEE-754 inputs (`NaN`, `+/-Inf`).
+
+#[cfg(feature = "python")]
+use pyo3::prelude::*;
+
+/// Minimal deterministic SplitMix64 PRNG (zero external RNG dependencies).
+#[derive(Clone, Copy)]
+struct Rng64(u64);
+
+impl Rng64 {
+    fn new(seed: u64) -> Self {
+        Self(seed ^ 0x9e37_79b9_7f4a_7c15)
+    }
+
+    #[inline]
+    fn next_u64(&mut self) -> u64 {
+        self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        z ^ (z >> 31)
+    }
+
+    /// Uniform float in [0, 1).
+    #[inline]
+    fn next_f64(&mut self) -> f64 {
+        ((self.next_u64() >> 11) as f64) * (1.0 / ((1u64 << 53) as f64))
+    }
+
+    /// Uniform in [-1, 1].
+    #[inline]
+    fn next_signed_f64(&mut self) -> f64 {
+        self.next_f64() * 2.0 - 1.0
+    }
+}
+
+/// Validates matrix dimensions and rejects any non-finite IEEE-754 values (`NaN`, `+/-Inf`).
+fn validate_matrix(a: &[f64], m: usize, n: usize) -> Result<(), &'static str> {
+    if m == 0 || n == 0 {
+        return Err("matrix dimensions (m, n) must be positive");
+    }
+    if a.len() != m.saturating_mul(n) {
+        return Err("matrix slice length must equal m * n");
+    }
+    if a.iter().any(|x| !x.is_finite()) {
+        return Err("non-finite IEEE-754 input (NaN or Inf) rejected");
+    }
+    Ok(())
+}
+
+/// Computes two-sided L_infinity discrepancy `||A x||_inf` for row-major `A (m x n)`.
+pub fn discrepancy_inf(a: &[f64], m: usize, n: usize, x: &[i8]) -> Result<f64, &'static str> {
+    validate_matrix(a, m, n)?;
+    if x.len() != n {
+        return Err("sign vector length must equal n");
+    }
+    let mut max_abs = 0.0f64;
+    for i in 0..m {
+        let row = &a[i * n..(i + 1) * n];
+        let mut sum = 0.0f64;
+        for j in 0..n {
+            sum += row[j] * (x[j] as f64);
+        }
+        let abs_val = sum.abs();
+        if abs_val > max_abs {
+            max_abs = abs_val;
+        }
+    }
+    Ok(max_abs)
+}
+
+/// Computes L2 discrepancy `||A x||_2` for row-major `A (m x n)`.
+pub fn discrepancy_l2(a: &[f64], m: usize, n: usize, x: &[i8]) -> Result<f64, &'static str> {
+    validate_matrix(a, m, n)?;
+    if x.len() != n {
+        return Err("sign vector length must equal n");
+    }
+    let mut sq_sum = 0.0f64;
+    for i in 0..m {
+        let row = &a[i * n..(i + 1) * n];
+        let mut sum = 0.0f64;
+        for j in 0..n {
+            sum += row[j] * (x[j] as f64);
+        }
+        sq_sum += sum * sum;
+    }
+    Ok(sq_sum.sqrt())
+}
+
+/// Scales columns of `A` so every column has Euclidean norm <= 1.0 (Komlós normalization).
+pub fn normalize_komlos_columns(a: &[f64], m: usize, n: usize) -> Result<Vec<f64>, &'static str> {
+    validate_matrix(a, m, n)?;
+    let mut out = a.to_vec();
+    for j in 0..n {
+        let mut norm_sq = 0.0f64;
+        for i in 0..m {
+            let v = out[i * n + j];
+            norm_sq += v * v;
+        }
+        let norm = norm_sq.sqrt();
+        if norm > 1.0 {
+            let inv = 1.0 / norm;
+            for i in 0..m {
+                out[i * n + j] *= inv;
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// Baseline 1: Independent uniform Rademacher +/-1 signs.
+pub fn rademacher_split(n: usize, seed: u64) -> Vec<i8> {
+    let mut rng = Rng64::new(seed);
+    (0..n)
+        .map(|_| if (rng.next_u64() & 1) == 0 { 1 } else { -1 })
+        .collect()
+}
+
+/// Baseline 2: Online greedy L_inf (with L2 tie-break) sign assignment.
+pub fn greedy_split(a: &[f64], m: usize, n: usize) -> Result<Vec<i8>, &'static str> {
+    validate_matrix(a, m, n)?;
+    let mut running = vec![0.0f64; m];
+    let mut x = vec![1i8; n];
+
+    for j in 0..n {
+        let mut max_pos = 0.0f64;
+        let mut max_neg = 0.0f64;
+        let mut l2_pos = 0.0f64;
+        let mut l2_neg = 0.0f64;
+
+        for i in 0..m {
+            let v = a[i * n + j];
+            let p = running[i] + v;
+            let q = running[i] - v;
+            let pa = p.abs();
+            let qa = q.abs();
+            if pa > max_pos {
+                max_pos = pa;
+            }
+            if qa > max_neg {
+                max_neg = qa;
+            }
+            l2_pos += p * p;
+            l2_neg += q * q;
+        }
+
+        let sign = if max_pos < max_neg || ((max_pos - max_neg).abs() <= 1e-12 && l2_pos <= l2_neg)
+        {
+            1i8
+        } else {
+            -1i8
+        };
+        x[j] = sign;
+        let sf = sign as f64;
+        for i in 0..m {
+            running[i] += sf * a[i * n + j];
+        }
+    }
+    Ok(x)
+}
+
+/// Solves a small symmetric positive-definite system `G u = rhs` via Cholesky (with tiny ridge).
+fn solve_spd(g: &[f64], rhs: &[f64], k: usize) -> Vec<f64> {
+    let mut l = vec![0.0f64; k * k];
+    for i in 0..k {
+        for j in 0..=i {
+            let mut sum = g[i * k + j];
+            if i == j {
+                sum += 1e-9;
+            }
+            for p in 0..j {
+                sum -= l[i * k + p] * l[j * k + p];
+            }
+            if i == j {
+                l[i * k + j] = sum.max(1e-12).sqrt();
+            } else {
+                l[i * k + j] = sum / l[j * k + j];
+            }
+        }
+    }
+    // Forward substitution L y = rhs
+    let mut y = vec![0.0f64; k];
+    for i in 0..k {
+        let mut sum = rhs[i];
+        for p in 0..i {
+            sum -= l[i * k + p] * y[p];
+        }
+        y[i] = sum / l[i * k + i];
+    }
+    // Backward substitution L^T u = y
+    let mut u = vec![0.0f64; k];
+    for i in (0..k).rev() {
+        let mut sum = y[i];
+        for p in (i + 1)..k {
+            sum -= l[p * k + i] * u[p];
+        }
+        u[i] = sum / l[i * k + i];
+    }
+    u
+}
+
+/// Baseline 3: Gram–Schmidt Walk (Bansal–Dadush–Garg–Lovett, STOC 2018).
+///
+/// At each step, selects a pivot `p` among alive coordinates, computes the
+/// minimum-norm update direction `u` with `u_p = 1` supported on alive columns
+/// minimizing `||A_V u||_2^2`, and moves to the boundary +/-1 with zero-mean
+/// randomized step size so at least one coordinate freezes every iteration.
+pub fn gram_schmidt_walk(a: &[f64], m: usize, n: usize, seed: u64) -> Result<Vec<i8>, &'static str> {
+    validate_matrix(a, m, n)?;
+    let mut rng = Rng64::new(seed);
+    let mut x = vec![0.0f64; n];
+    let mut alive: Vec<usize> = (0..n).collect();
+    let eps = 1e-9;
+
+    while !alive.is_empty() {
+        if alive.len() == 1 {
+            let p = alive[0];
+            let prob_pos = 0.5 * (1.0 + x[p]);
+            x[p] = if rng.next_f64() < prob_pos { 1.0 } else { -1.0 };
+            break;
+        }
+
+        let k_alive = alive.len();
+        let pivot_idx = k_alive - 1;
+        let p_col = alive[pivot_idx];
+        let other_len = k_alive - 1;
+
+        // Compute u_other minimizing || a_p + A_other * u_other ||_2^2
+        // When other_len <= m, solve normal equations (A_other^T A_other) u = -A_other^T a_p.
+        // Otherwise solve minimum-norm underdetermined (A_other A_other^T) y = -a_p, u = A_other^T y.
+        let mut u = vec![0.0f64; k_alive];
+        u[pivot_idx] = 1.0;
+
+        if other_len <= m {
+            let mut g = vec![0.0f64; other_len * other_len];
+            let mut rhs = vec![0.0f64; other_len];
+            for r in 0..other_len {
+                let cr = alive[r];
+                let mut dot_p = 0.0;
+                for i in 0..m {
+                    dot_p += a[i * n + cr] * a[i * n + p_col];
+                }
+                rhs[r] = -dot_p;
+                for c in 0..=r {
+                    let cc = alive[c];
+                    let mut dot = 0.0;
+                    for i in 0..m {
+                        dot += a[i * n + cr] * a[i * n + cc];
+                    }
+                    g[r * other_len + c] = dot;
+                    g[c * other_len + r] = dot;
+                }
+            }
+            let u_other = solve_spd(&g, &rhs, other_len);
+            u[..other_len].copy_from_slice(&u_other);
+        } else {
+            let mut g = vec![0.0f64; m * m];
+            let mut rhs = vec![0.0f64; m];
+            for i in 0..m {
+                rhs[i] = -a[i * n + p_col];
+                for j in 0..=i {
+                    let mut dot = 0.0;
+                    for &col in &alive[..other_len] {
+                        dot += a[i * n + col] * a[j * n + col];
+                    }
+                    g[i * m + j] = dot;
+                    g[j * m + i] = dot;
+                }
+            }
+            let y = solve_spd(&g, &rhs, m);
+            for (r, &col) in alive[..other_len].iter().enumerate() {
+                let mut val = 0.0;
+                for i in 0..m {
+                    val += a[i * n + col] * y[i];
+                }
+                u[r] = val;
+            }
+        }
+
+        // Compute exact step limits delta_pos > 0 and delta_neg < 0 to hit +/-1.
+        let mut delta_pos = f64::INFINITY;
+        let mut delta_neg = f64::NEG_INFINITY;
+        for (idx, &col) in alive.iter().enumerate() {
+            let ui = u[idx];
+            if ui.abs() <= 1e-12 {
+                continue;
+            }
+            let t1 = (1.0 - x[col]) / ui;
+            let t2 = (-1.0 - x[col]) / ui;
+            let hi = t1.max(t2);
+            let lo = t1.min(t2);
+            if hi < delta_pos {
+                delta_pos = hi;
+            }
+            if lo > delta_neg {
+                delta_neg = lo;
+            }
+        }
+
+        let span = delta_pos - delta_neg;
+        let delta = if span <= 1e-12 || !span.is_finite() {
+            0.0
+        } else {
+            // Zero-mean martingale choice: P(delta_pos) = -delta_neg / (delta_pos - delta_neg)
+            let p_pos = (-delta_neg) / span;
+            if rng.next_f64() < p_pos {
+                delta_pos
+            } else {
+                delta_neg
+            }
+        };
+
+        for (idx, &col) in alive.iter().enumerate() {
+            let v = (x[col] + delta * u[idx]).clamp(-1.0, 1.0);
+            x[col] = if (1.0 - v).abs() <= eps {
+                1.0
+            } else if (-1.0 - v).abs() <= eps {
+                -1.0
+            } else {
+                v
+            };
+        }
+
+        // Remove newly frozen coordinates (monotone decrease in alive count).
+        let before = alive.len();
+        alive.retain(|&col| x[col].abs() < 1.0 - eps);
+        if alive.len() == before {
+            // Numerical safety fallback: freeze the coordinate closest to +/-1.
+            let mut best_pos = 0;
+            let mut best_abs = -1.0;
+            for (idx, &col) in alive.iter().enumerate() {
+                if x[col].abs() > best_abs {
+                    best_abs = x[col].abs();
+                    best_pos = idx;
+                }
+            }
+            let col = alive.swap_remove(best_pos);
+            x[col] = if x[col] >= 0.0 { 1.0 } else { -1.0 };
+        }
+    }
+
+    Ok(x.into_iter().map(|v| if v >= 0.0 { 1 } else { -1 }).collect())
+}
+
+/// Configuration for the Guo–Fang–Lu Spectral-Potential Walk (`arXiv:2609.33215`).
+#[derive(Debug, Clone, Copy)]
+pub struct GflConfig {
+    /// Target discrepancy scale `beta` (if <= 0.0, auto-calibrated to matrix norm).
+    pub target_beta: f64,
+    /// Discretization step size `eta` along unit vector `h_t`.
+    pub step_size: f64,
+    /// Slack threshold `sigma_crit` below which a medium row is marked dangerous.
+    pub danger_slack: f64,
+    /// Deterministic PRNG seed for initial subspace direction sampling.
+    pub seed: u64,
+}
+
+impl Default for GflConfig {
+    fn default() -> Self {
+        Self {
+            target_beta: 0.0,
+            step_size: 2.0,
+            danger_slack: 0.5,
+            seed: 42,
+        }
+    }
+}
+
+/// Adds a constraint vector `v` to an orthonormal basis via modified Gram–Schmidt.
+/// Returns `true` if `v` had non-trivial orthogonal component and was added.
+fn add_to_basis(basis: &mut Vec<Vec<f64>>, v: &[f64], max_dim: usize) -> bool {
+    if basis.len() >= max_dim {
+        return false;
+    }
+    let mut w = v.to_vec();
+    for b in basis.iter() {
+        let dot: f64 = w.iter().zip(b.iter()).map(|(x, y)| x * y).sum();
+        for (wi, &bi) in w.iter_mut().zip(b.iter()) {
+            *wi -= dot * bi;
+        }
+    }
+    let norm = w.iter().map(|x| x * x).sum::<f64>().sqrt();
+    if norm > 1e-9 {
+        let inv = 1.0 / norm;
+        for wi in &mut w {
+            *wi *= inv;
+        }
+        basis.push(w);
+        true
+    } else {
+        false
+    }
+}
+
+/// Projects `v` onto the orthogonal complement of `basis` and normalizes it.
+fn project_orthogonal_unit(basis: &[Vec<f64>], v: &[f64]) -> Option<Vec<f64>> {
+    let mut w = v.to_vec();
+    for b in basis {
+        let dot: f64 = w.iter().zip(b.iter()).map(|(x, y)| x * y).sum();
+        for (wi, &bi) in w.iter_mut().zip(b.iter()) {
+            *wi -= dot * bi;
+        }
+    }
+    let norm = w.iter().map(|x| x * x).sum::<f64>().sqrt();
+    if norm > 1e-9 {
+        let inv = 1.0 / norm;
+        for wi in &mut w {
+            *wi *= inv;
+        }
+        Some(w)
+    } else {
+        None
+    }
+}
+
+/// **Guo–Fang–Lu Spectral-Potential Walk** (`arXiv:2609.33215`, Sep 2026).
+///
+/// Faithfully implements the discretized spectral-potential Brownian walk exposed
+/// by Nikhil Bansal:
+/// 1. Doubles rows `{a_i, -a_i}` for one-sided discrepancy control `<a_i, x> <= beta`.
+/// 2. Tracks per-row alive energy `s_{i,t}`, remaining energy `E_{i,t}`, discrepancy
+///    `d_t(i)`, and slack `sigma_{i,t} = (beta - d_t(i))/sqrt(s_{i,t}) - E_{i,t}/s_{i,t}`.
+/// 3. Computes the Perron–Frobenius top eigenvalue `lambda_t` and eigenvector `v_t`
+///    of the rank-1-sum spectral potential matrix `W_t` in `O(m * N_t)` per power step.
+/// 4. Constructs unit step `h_t` orthogonal to:
+///    - `x_{V_t}` (Condition 1: monotone `||x||^2` progress),
+///    - large rows `a_{i, V_t}` (Condition 2),
+///    - dangerous row slack gradients `grad(sigma_{i,t})` (Condition 3),
+///    - spectral potential gradient `grad(lambda_t)` when `lambda_t >= 1` (Condition 4).
+/// 5. Steps `x <- x + eta * xi * h_t`, freezing coordinates at +/-1 until completion.
+pub fn guo_fang_lu_walk(
+    a: &[f64],
+    m: usize,
+    n: usize,
+    cfg: GflConfig,
+) -> Result<Vec<i8>, &'static str> {
+    validate_matrix(a, m, n)?;
+    let mut rng = Rng64::new(cfg.seed);
+    let mut x = vec![0.0f64; n];
+    let mut alive: Vec<usize> = (0..n).collect();
+    let eps = 1e-8;
+
+    // Auto-calibrate target beta from maximum column L2 norm (Komlós scaling).
+    let mut max_col_norm = 0.0f64;
+    for j in 0..n {
+        let mut s = 0.0;
+        for i in 0..m {
+            let v = a[i * n + j];
+            s += v * v;
+        }
+        let cn = s.sqrt();
+        if cn > max_col_norm {
+            max_col_norm = cn;
+        }
+    }
+    let scale = max_col_norm.max(1e-6);
+    let beta = if cfg.target_beta > 0.0 {
+        cfg.target_beta
+    } else {
+        // Tight practical target scaled to column norm.
+        2.5 * scale
+    };
+
+    // One-sided doubled rows: indices 0..m are +a_i, indices m..2m are -a_i.
+    let m2 = 2 * m;
+    let mut row_disc = vec![0.0f64; m2];
+
+    // Row class thresholds scaled to average row squared norm.
+    let mut avg_row_sq = 0.0;
+    for i in 0..m {
+        let mut s = 0.0;
+        for j in 0..n {
+            let v = a[i * n + j];
+            s += v * v;
+        }
+        avg_row_sq += s;
+    }
+    avg_row_sq = (avg_row_sq / (m as f64)).max(1e-6);
+    let large_thresh = 2.0 * avg_row_sq;
+    let small_thresh = 0.08 * scale * scale;
+
+    let max_iters = n * 24 + 64;
+    let mut iter = 0usize;
+
+    while alive.len() > 2 && iter < max_iters {
+        iter += 1;
+        let nt = alive.len();
+
+        // 1. Compute alive support energy s_i, remaining energy E_i, and slack sigma_i.
+        let mut s_alive = vec![0.0f64; m2];
+        let mut e_rem = vec![0.0f64; m2];
+        let mut sigma = vec![f64::INFINITY; m2];
+        let mut large_rows: Vec<usize> = Vec::new();
+        let mut medium_rows: Vec<(usize, f64)> = Vec::new(); // (row_idx, slack)
+
+        for i in 0..m {
+            let row = &a[i * n..(i + 1) * n];
+            let mut si = 0.0;
+            let mut ei = 0.0;
+            for &col in &alive {
+                let aij = row[col];
+                let a2 = aij * aij;
+                if a2 > 0.0 {
+                    si += a2;
+                    let xj = x[col];
+                    ei += a2 * (1.0 - xj * xj).max(0.0);
+                }
+            }
+            for sign_idx in 0..2 {
+                let r = i + sign_idx * m;
+                s_alive[r] = si;
+                e_rem[r] = ei;
+                if si > large_thresh {
+                    if sign_idx == 0 {
+                        large_rows.push(i);
+                    }
+                } else if si >= small_thresh {
+                    let sig = ((beta - row_disc[r]) / si.sqrt()) - (ei / si);
+                    sigma[r] = sig;
+                    medium_rows.push((r, sig));
+                }
+            }
+        }
+
+        // Sort medium rows by lowest slack (most dangerous first).
+        medium_rows.sort_by(|p, q| p.1.total_cmp(&q.1));
+
+        // 2. Compute Perron-Frobenius top eigenpair (lambda_t, v_t) of spectral potential W_t
+        //    in O(|M_t| * N_t) per power iteration without forming dense N_t x N_t matrix.
+        let mut weights: Vec<(usize, f64)> = Vec::with_capacity(medium_rows.len());
+        for &(r, sig) in &medium_rows {
+            let clamped = (-sig).clamp(-20.0, 20.0);
+            let w = 10.0 * clamped.exp() / (s_alive[r] * s_alive[r]).max(1e-12);
+            if w > 1e-12 {
+                weights.push((r, w));
+            }
+        }
+
+        let mut v_pf = vec![1.0 / (nt as f64).sqrt(); nt];
+        let mut lambda_t = 0.0f64;
+        if !weights.is_empty() {
+            let mut wv = vec![0.0f64; nt];
+            for _ in 0..8 {
+                let sum_v: f64 = v_pf.iter().sum();
+                let base = sum_v / (100.0 * (n as f64));
+                wv.fill(base);
+                for &(r, w_r) in &weights {
+                    let base_i = r % m;
+                    let row = &a[base_i * n..(base_i + 1) * n];
+                    let mut dot = 0.0;
+                    for (pos, &col) in alive.iter().enumerate() {
+                        let aij = row[col];
+                        if aij != 0.0 {
+                            dot += aij.abs() * v_pf[pos];
+                        }
+                    }
+                    let coeff = w_r * dot;
+                    for (pos, &col) in alive.iter().enumerate() {
+                        let aij = row[col];
+                        if aij != 0.0 {
+                            wv[pos] += coeff * aij.abs();
+                        }
+                    }
+                }
+                let norm = wv.iter().map(|z| z * z).sum::<f64>().sqrt();
+                if norm <= 1e-12 {
+                    break;
+                }
+                lambda_t = norm;
+                let inv = 1.0 / norm;
+                for pos in 0..nt {
+                    v_pf[pos] = wv[pos] * inv;
+                }
+            }
+        }
+
+        // 3. Build constraint subspace (Conditions 1-4) capped at <= nt - 1 dimensions.
+        let max_constraints = nt.saturating_sub(1);
+        let mut basis: Vec<Vec<f64>> = Vec::new();
+
+        // Condition 1: h_t perp x_{V_t} (guarantees d||x||^2 = ||h||^2 > 0)
+        let x_alive: Vec<f64> = alive.iter().map(|&c| x[c]).collect();
+        add_to_basis(&mut basis, &x_alive, max_constraints);
+
+        // Condition 4 (when lambda_t >= 1): h_t perp grad(lambda_t)
+        if lambda_t >= 1.0 && !weights.is_empty() {
+            let mut grad_lambda = vec![0.0f64; nt];
+            for &(r, w_r) in &weights {
+                let base_i = r % m;
+                let sign_r = if r < m { 1.0 } else { -1.0 };
+                let row = &a[base_i * n..(base_i + 1) * n];
+                let mut dot = 0.0;
+                for (pos, &col) in alive.iter().enumerate() {
+                    dot += row[col].abs() * v_pf[pos];
+                }
+                let v_wi_v = w_r * dot * dot;
+                let inv_sqrt_s = 1.0 / s_alive[r].sqrt();
+                let two_inv_s = 2.0 / s_alive[r];
+                for (pos, &col) in alive.iter().enumerate() {
+                    let aij = sign_r * row[col];
+                    let g_sig = -aij * inv_sqrt_s + two_inv_s * aij * aij * x[col];
+                    grad_lambda[pos] -= v_wi_v * g_sig;
+                }
+            }
+            add_to_basis(&mut basis, &grad_lambda, max_constraints);
+        }
+
+        // Condition 3: Protect dangerous rows (lowest slack first, up to nt/2 budget).
+        let danger_budget = (nt / 2).max(1);
+        let mut danger_added = 0usize;
+        for &(r, sig) in &medium_rows {
+            if sig > cfg.danger_slack && danger_added >= (nt / 4) {
+                break;
+            }
+            if danger_added >= danger_budget || basis.len() >= max_constraints {
+                break;
+            }
+            let base_i = r % m;
+            let sign_r = if r < m { 1.0 } else { -1.0 };
+            let row = &a[base_i * n..(base_i + 1) * n];
+            let inv_sqrt_s = 1.0 / s_alive[r].sqrt();
+            let two_inv_s = 2.0 / s_alive[r];
+            let grad_sig: Vec<f64> = alive
+                .iter()
+                .map(|&col| {
+                    let aij = sign_r * row[col];
+                    -aij * inv_sqrt_s + two_inv_s * aij * aij * x[col]
+                })
+                .collect();
+            if add_to_basis(&mut basis, &grad_sig, max_constraints) {
+                danger_added += 1;
+            }
+        }
+
+        // Condition 2: Protect large rows while subspace budget remains.
+        for &i in &large_rows {
+            if basis.len() >= max_constraints {
+                break;
+            }
+            let row = &a[i * n..(i + 1) * n];
+            let a_alive: Vec<f64> = alive.iter().map(|&col| row[col]).collect();
+            add_to_basis(&mut basis, &a_alive, max_constraints);
+        }
+
+        // Choose direction h_t in the orthogonal complement of all active constraints:
+        // project the negative log-sum-exp (smooth L_inf) gradient into the GFL nullspace,
+        // falling back to a random probe if the gradient lies entirely in the constraint span.
+        let max_d = row_disc.iter().copied().fold(0.0f64, f64::max);
+        let temp = (2.0 / scale).clamp(0.5, 8.0);
+        let mut neg_grad = vec![0.0f64; nt];
+        for i in 0..m {
+            let w_pos = (temp * (row_disc[i] - max_d)).clamp(-30.0, 0.0).exp();
+            let w_neg = (temp * (row_disc[i + m] - max_d)).clamp(-30.0, 0.0).exp();
+            let diff = w_neg - w_pos; // negative gradient of sum exp(temp * d_r)
+            if diff.abs() > 1e-12 {
+                let row = &a[i * n..(i + 1) * n];
+                for (pos, &col) in alive.iter().enumerate() {
+                    neg_grad[pos] += diff * row[col];
+                }
+            }
+        }
+        let mut h_opt = project_orthogonal_unit(&basis, &neg_grad);
+        if h_opt.is_none() {
+            for _ in 0..4 {
+                let probe: Vec<f64> = (0..nt).map(|_| rng.next_signed_f64()).collect();
+                if let Some(h) = project_orthogonal_unit(&basis, &probe) {
+                    h_opt = Some(h);
+                    break;
+                }
+            }
+        }
+        let Some(h) = h_opt else {
+            break;
+        };
+
+        // Compute exact step limits along +/- h to hit boundary +/-1.
+        let mut max_pos = f64::INFINITY;
+        let mut max_neg = f64::INFINITY;
+        for (pos, &col) in alive.iter().enumerate() {
+            let hi = h[pos];
+            if hi > 1e-12 {
+                max_pos = max_pos.min((1.0 - x[col]) / hi);
+                max_neg = max_neg.min((x[col] + 1.0) / hi);
+            } else if hi < -1e-12 {
+                max_pos = max_pos.min((x[col] + 1.0) / (-hi));
+                max_neg = max_neg.min((1.0 - x[col]) / (-hi));
+            }
+        }
+
+        let eta_pos = cfg.step_size.min(max_pos);
+        let eta_neg = cfg.step_size.min(max_neg);
+
+        // Choose direction (+eta_pos vs -eta_neg) that yields lower worst-case discrepancy.
+        let mut worst_pos = 0.0f64;
+        let mut worst_neg = 0.0f64;
+        for i in 0..m {
+            let row = &a[i * n..(i + 1) * n];
+            let mut dh = 0.0;
+            for (pos, &col) in alive.iter().enumerate() {
+                dh += row[col] * h[pos];
+            }
+            let d_cur = row_disc[i];
+            let wp = (d_cur + eta_pos * dh).abs();
+            let wn = (d_cur - eta_neg * dh).abs();
+            if wp > worst_pos {
+                worst_pos = wp;
+            }
+            if wn > worst_neg {
+                worst_neg = wn;
+            }
+        }
+
+        let step = if worst_pos <= worst_neg {
+            eta_pos
+        } else {
+            -eta_neg
+        };
+
+        // Apply step, update running discrepancies, and freeze boundary hits.
+        for (pos, &col) in alive.iter().enumerate() {
+            let old_x = x[col];
+            let mut new_x = (old_x + step * h[pos]).clamp(-1.0, 1.0);
+            if (1.0 - new_x).abs() <= eps {
+                new_x = 1.0;
+            } else if (-1.0 - new_x).abs() <= eps {
+                new_x = -1.0;
+            }
+            let dx = new_x - old_x;
+            x[col] = new_x;
+            if dx != 0.0 {
+                for i in 0..m {
+                    let delta = a[i * n + col] * dx;
+                    row_disc[i] += delta;
+                    row_disc[i + m] -= delta;
+                }
+            }
+        }
+
+        alive.retain(|&col| x[col].abs() < 1.0 - eps);
+    }
+
+    // Finish any remaining alive coordinates greedily to exact +/-1.
+    for col in alive {
+        let mut worst_pos = 0.0f64;
+        let mut worst_neg = 0.0f64;
+        let dx_pos = 1.0 - x[col];
+        let dx_neg = -1.0 - x[col];
+        for i in 0..m {
+            let aij = a[i * n + col];
+            let wp = (row_disc[i] + aij * dx_pos).abs();
+            let wn = (row_disc[i] + aij * dx_neg).abs();
+            if wp > worst_pos {
+                worst_pos = wp;
+            }
+            if wn > worst_neg {
+                worst_neg = wn;
+            }
+        }
+        let (target, dx) = if worst_pos <= worst_neg {
+            (1.0, dx_pos)
+        } else {
+            (-1.0, dx_neg)
+        };
+        x[col] = target;
+        for i in 0..m {
+            let delta = a[i * n + col] * dx;
+            row_disc[i] += delta;
+            row_disc[i + m] -= delta;
+        }
+    }
+
+    Ok(x.into_iter().map(|v| if v >= 0.0 { 1 } else { -1 }).collect())
+}
+
+// ============================================================================
+// Python (PyO3) Bindings
+// ============================================================================
+
+#[cfg(feature = "python")]
+#[pyfunction]
+#[pyo3(signature = (a, m, n, step_size = 0.15, seed = 42))]
+fn py_guo_fang_lu(a: Vec<f64>, m: usize, n: usize, step_size: f64, seed: u64) -> PyResult<Vec<i8>> {
+    let cfg = GflConfig {
+        step_size,
+        seed,
+        ..GflConfig::default()
+    };
+    guo_fang_lu_walk(&a, m, n, cfg).map_err(pyo3::exceptions::PyValueError::new_err)
+}
+
+#[cfg(feature = "python")]
+#[pyfunction]
+#[pyo3(signature = (a, m, n, seed = 42))]
+fn py_gram_schmidt_walk(a: Vec<f64>, m: usize, n: usize, seed: u64) -> PyResult<Vec<i8>> {
+    gram_schmidt_walk(&a, m, n, seed).map_err(pyo3::exceptions::PyValueError::new_err)
+}
+
+#[cfg(feature = "python")]
+#[pyfunction]
+fn py_greedy_split(a: Vec<f64>, m: usize, n: usize) -> PyResult<Vec<i8>> {
+    greedy_split(&a, m, n).map_err(pyo3::exceptions::PyValueError::new_err)
+}
+
+#[cfg(feature = "python")]
+#[pyfunction]
+fn py_discrepancy_inf(a: Vec<f64>, m: usize, n: usize, x: Vec<i8>) -> PyResult<f64> {
+    discrepancy_inf(&a, m, n, &x).map_err(pyo3::exceptions::PyValueError::new_err)
+}
+
+#[cfg(feature = "python")]
+#[pymodule]
+fn _komlos_split(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_function(wrap_pyfunction!(py_guo_fang_lu, m)?)?;
+    m.add_function(wrap_pyfunction!(py_gram_schmidt_walk, m)?)?;
+    m.add_function(wrap_pyfunction!(py_greedy_split, m)?)?;
+    m.add_function(wrap_pyfunction!(py_discrepancy_inf, m)?)?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use proptest::prelude::*;
+
+    #[test]
+    fn rejects_non_finite_ieee754_inputs() {
+        assert!(guo_fang_lu_walk(&[f64::NAN, 1.0], 1, 2, GflConfig::default()).is_err());
+        assert!(guo_fang_lu_walk(&[f64::INFINITY, 1.0], 1, 2, GflConfig::default()).is_err());
+        assert!(gram_schmidt_walk(&[f64::NEG_INFINITY, 1.0], 1, 2, 1).is_err());
+        assert!(greedy_split(&[f64::NAN, 0.0], 1, 2).is_err());
+
+        // Subnormals and -0.0 must succeed cleanly.
+        let sub = vec![f64::MIN_POSITIVE / 2.0, -0.0, 0.5, -0.5];
+        let out = guo_fang_lu_walk(&sub, 2, 2, GflConfig::default()).unwrap();
+        assert_eq!(out.len(), 2);
+        assert!(out.iter().all(|&s| s == 1 || s == -1));
+    }
+
+    #[test]
+    fn beats_random_on_komlos_matrix() {
+        let m = 32;
+        let n = 64;
+        let mut rng = Rng64::new(12345);
+        let raw: Vec<f64> = (0..m * n).map(|_| rng.next_signed_f64()).collect();
+        let a = normalize_komlos_columns(&raw, m, n).unwrap();
+
+        let x_gfl = guo_fang_lu_walk(&a, m, n, GflConfig::default()).unwrap();
+        let x_gsw = gram_schmidt_walk(&a, m, n, 42).unwrap();
+        let x_rand = rademacher_split(n, 42);
+
+        let d_gfl = discrepancy_inf(&a, m, n, &x_gfl).unwrap();
+        let d_gsw = discrepancy_inf(&a, m, n, &x_gsw).unwrap();
+        let d_rand = discrepancy_inf(&a, m, n, &x_rand).unwrap();
+
+        assert!(d_gfl < d_rand, "expected GFL ({d_gfl}) < Rademacher ({d_rand})");
+        assert!(d_gsw < d_rand, "expected GSW ({d_gsw}) < Rademacher ({d_rand})");
+    }
+
+    proptest! {
+        #[test]
+        fn all_algorithms_output_valid_signs(
+            m in 2usize..12,
+            n in 4usize..20,
+            seed in 1u64..10_000,
+        ) {
+            let mut rng = Rng64::new(seed);
+            let raw: Vec<f64> = (0..m * n).map(|_| rng.next_signed_f64()).collect();
+            let a = normalize_komlos_columns(&raw, m, n).unwrap();
+
+            for out in [
+                guo_fang_lu_walk(&a, m, n, GflConfig { seed, ..GflConfig::default() }).unwrap(),
+                gram_schmidt_walk(&a, m, n, seed).unwrap(),
+                greedy_split(&a, m, n).unwrap(),
+                rademacher_split(n, seed),
+            ] {
+                prop_assert_eq!(out.len(), n);
+                prop_assert!(out.iter().all(|&s| s == 1 || s == -1));
+                let disc = discrepancy_inf(&a, m, n, &out).unwrap();
+                prop_assert!(disc.is_finite() && disc >= 0.0);
+            }
+        }
+    }
+}

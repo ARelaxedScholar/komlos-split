@@ -1,0 +1,8 @@
+{
+  "slug": "komlos-split",
+  "crate": "komlos_split",
+  "arxiv_id": "2609.33215",
+  "arxiv_url": "https://arxiv.org/abs/2609.33215",
+  "title": "On the Guo-Fang-Lu Algorithm for Komlos Discrepancy",
+  "baseline": "Rademacher random signs, Greedy balancing, and Gram-Schmidt Walk (2018)"
+}

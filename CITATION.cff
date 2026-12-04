@@ -1,0 +1,54 @@
+cff-version: 1.2.0
+message: "If you use komlos-split, please cite the primary 2026 Guo-Fang-Lu / Bansal Komlos discrepancy papers and foundational discrepancy theory references below."
+title: "komlos-split"
+version: "0.1.0"
+license: MIT
+references:
+  - type: article
+    title: "On the Guo-Fang-Lu Algorithm for Komlos Discrepancy"
+    authors:
+      - family-names: "Bansal"
+        given-names: "Nikhil"
+    year: 2026
+    url: "https://arxiv.org/abs/2609.33215"
+    notes: "Exposition of the polynomial-time spectral-potential Brownian walk algorithm of Guo, Fang, and Lu for Komlos discrepancy."
+  - type: article
+    title: "Decoupling via Affine Spectral-Independence: Beck-Fiala and Komlos Bounds Beyond Banaszczyk"
+    authors:
+      - family-names: "Bansal"
+        given-names: "Nikhil"
+      - family-names: "Jiang"
+        given-names: "Haotian"
+    year: 2025
+    url: "https://arxiv.org/abs/2508.03961"
+    notes: "First asymptotic improvement over Banaszczyk's O(sqrt(log n)) Komlos bound."
+  - type: article
+    title: "The Gram-Schmidt Walk: A Cure for the Banaszczyk Blues"
+    authors:
+      - family-names: "Bansal"
+        given-names: "Nikhil"
+      - family-names: "Dadush"
+        given-names: "Daniel"
+      - family-names: "Garg"
+        given-names: "Shashwat"
+      - family-names: "Lovett"
+        given-names: "Shachar"
+    year: 2018
+    journal: "STOC 2018"
+    notes: "Prior state-of-the-art constructive discrepancy walk (implemented as baseline)."
+  - type: article
+    title: "Balancing Vectors and Gaussian Measures of n-Dimensional Convex Bodies"
+    authors:
+      - family-names: "Banaszczyk"
+        given-names: "Wojciech"
+    year: 1998
+    journal: "Random Structures & Algorithms"
+  - type: article
+    title: "Integer-Making Theorems"
+    authors:
+      - family-names: "Beck"
+        given-names: "Jozsef"
+      - family-names: "Fiala"
+        given-names: "Tibor"
+    year: 1981
+    journal: "Discrete Applied Mathematics"
