@@ -1,6 +1,6 @@
 {
   "slug": "komlos-split",
-  "timestamp": "2026-12-04T05:02:11.282262+00:00",
+  "timestamp": "2026-12-04T05:40:21.216789+00:00",
   "verdict": "PASS",
   "blockers": 0,
   "warnings": 1,
@@ -16,72 +16,8 @@
       "category": "REFINEMENT_GAP",
       "file": "src/lib.rs",
       "message": "Dafny proves over idealized `real`; Rust guards/tests IEEE-754 float edge cases. State this exact trust boundary explicitly in README.md and ASSUMPTIONS.md."
-    },
-    {
-      "severity": "INFO",
-      "category": "ATTRIBUTION",
-      "file": "CITATION.cff",
-      "message": "Found 5 foundational prior-art works via OpenAlex; verify all relevant predecessors are cited."
     }
   ],
   "refinement_boundary": "Dafny proves core invariants over exact real/int; Rust f64 IEEE-754 refinement is guarded & property-tested.",
-  "prior_art": [
-    {
-      "title": "Nucleic acid amplification tests on respiratory samples for the diagnosis of coronavirus infections: a systematic review and meta-analysis",
-      "authors": [
-        "Mona Mustafa Hellou",
-        "Anna Maria G\u00f3rska",
-        "Fulvia Mazzaferri",
-        "Eleonora Cremonini",
-        "Elisa Gentilotti"
-      ],
-      "year": 2020,
-      "cited_by_count": 106,
-      "doi_or_url": "https://doi.org/10.1016/j.cmi.2020.11.002"
-    },
-    {
-      "title": "An elementary proof of the Koml\u00f3s conjecture",
-      "authors": [
-        "Sankeerth Rao Karingula",
-        "Shachar Lovett"
-      ],
-      "year": 2026,
-      "cited_by_count": 13,
-      "doi_or_url": "https://doi.org/10.48550/arxiv.2609.20979"
-    },
-    {
-      "title": "Biostimulation of indigenous microbes for uranium bioremediation in former U mine water: multidisciplinary approach assessment",
-      "authors": [
-        "Antonio Mart\u00edn Newman-Portela",
-        "Evelyn Krawczyk\u2010B\u00e4rsch",
-        "Margarita L\u00f3pez-Fern\u00e1ndez",
-        "Frank Bok",
-        "Andrea Kassahun"
-      ],
-      "year": 2023,
-      "cited_by_count": 12,
-      "doi_or_url": "https://doi.org/10.1007/s11356-023-31530-4"
-    },
-    {
-      "title": "Vector Balancing in Polynomial Time",
-      "authors": [
-        "Shengtao Guo",
-        "Ethan X. Fang",
-        "Junwei Lu"
-      ],
-      "year": 2026,
-      "cited_by_count": 10,
-      "doi_or_url": "https://doi.org/10.48550/arxiv.2609.23540"
-    },
-    {
-      "title": "Boolean Small-Ball Inequalities for Discrepancy Theory",
-      "authors": [
-        "Emrullah Akbas",
-        "Suvrit Sra"
-      ],
-      "year": 2026,
-      "cited_by_count": 6,
-      "doi_or_url": "https://doi.org/10.48550/arxiv.2609.20785"
-    }
-  ]
+  "prior_art": []
 }

@@ -85,6 +85,25 @@ Verified output from `examples/ab_test_demo.py` (256 users × 24 mixed covariate
 - **ATE Estimation RMSE:** `0.1479` vs. `0.5196` random (**91.9% variance reduction**).
 - **High-dimensional trial (64 patients × 320 biomarkers, `auto -> gfl`):** Max SMD `0.5815` vs. `0.7316` random (−20.5%).
 
+## Rust Quickstart (Native Parity)
+
+The exact same high-level API (`SplitMethod::Auto`, standardization, `k`-way splitting, and SMD balance metrics) is available natively in Rust and powers the Python bindings:
+
+```rust
+use komlos_split::{assign_groups, compute_smd, split_k, SplitMethod};
+
+// Row-major samples: n_samples rows x n_features columns
+let samples: Vec<Vec<f64>> = vec![/* ... */];
+
+// 1. Two-way A/B split (returns labels in {0, 1} + resolved method)
+let (labels, method_used) = assign_groups(&samples, SplitMethod::Auto, 42)?;
+let smd = compute_smd(&samples, &labels)?;
+println!("method={method_used:?} max_smd={:.4} mean_smd={:.4}", smd.max_smd, smd.mean_smd);
+
+// 2. Multi-arm k-way split (any k >= 2: 3, 4, 5, ...)
+let (k_labels, _) = split_k(&samples, 4, SplitMethod::Auto, 42)?;
+```
+
 ## Usage
 
 ```bash

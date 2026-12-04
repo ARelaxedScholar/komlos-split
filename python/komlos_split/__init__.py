@@ -19,6 +19,7 @@ from ._komlos_split import (
     py_guo_fang_lu as guo_fang_lu,
     py_normalize_komlos_columns as normalize_komlos_columns,
     py_rademacher_split as rademacher_split,
+    py_split_k as _rust_split_k,
 )
 
 __all__ = [
@@ -349,33 +350,22 @@ def split_k(
     n_features = len(feature_names)
     resolved = ("gfl" if n_features >= 4 * n else "gsw") if method.lower() == "auto" else method.lower()
 
-    def _recurse(indices: list[int], arms: int, cur_seed: int) -> list[list[int]]:
-        if arms == 1:
-            return [indices]
-        left_arms = arms // 2
-        right_arms = arms - left_arms
-        sub_ratio = left_arms / arms
-        sub_rows = [rows[i] for i in indices]
-        signs = assign_groups(
-            sub_rows,
+    flat_samples = [v for r in rows for v in r]
+    labels = list(
+        _rust_split_k(
+            flat_samples,
+            n,
+            n_features,
+            k,
             method=resolved,
-            ratio=sub_ratio,
-            seed=cur_seed,
+            seed=seed,
             step_size=step_size,
             balance_size=balance_size,
         )
-        left_idx = [idx for idx, s in zip(indices, signs) if s == 1]
-        right_idx = [idx for idx, s in zip(indices, signs) if s == -1]
-        # Safety guard if tiny subgroup degenerated
-        if len(left_idx) < left_arms or len(right_idx) < right_arms:
-            cut = max(left_arms, min(len(indices) - right_arms, round(len(indices) * sub_ratio)))
-            left_idx = indices[:cut]
-            right_idx = indices[cut:]
-        return _recurse(left_idx, left_arms, cur_seed * 31 + 1) + _recurse(
-            right_idx, right_arms, cur_seed * 31 + 2
-        )
-
-    group_indices = _recurse(list(range(n)), k, seed)
+    )
+    group_indices: list[list[int]] = [[] for _ in range(k)]
+    for idx, arm in enumerate(labels):
+        group_indices[arm].append(idx)
     groups = [_slice_indices(data, kind, idxs) for idxs in group_indices]
 
     if not return_report:

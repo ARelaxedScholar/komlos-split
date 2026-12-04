@@ -990,6 +990,323 @@ pub fn guo_fang_lu_walk(
 }
 
 // ============================================================================
+// High-Level Splitting & Balance Diagnostics (Native Rust Parity with Python)
+// ============================================================================
+
+/// Algorithm selector for high-level `assign_groups` and `split_k`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SplitMethod {
+    /// Routes to `GuoFangLu` when `n_features >= 4 * n_samples`, `GramSchmidt` otherwise.
+    Auto,
+    GuoFangLu,
+    GramSchmidt,
+    Greedy,
+    Random,
+}
+
+/// Standardized Mean Difference (SMD) diagnostics between two groups.
+#[derive(Debug, Clone, PartialEq)]
+pub struct BalanceMetrics {
+    pub max_smd: f64,
+    pub mean_smd: f64,
+    pub per_feature_smd: Vec<f64>,
+}
+
+/// Z-scores features of a row-major `(n_samples x n_features)` matrix, transposes to
+/// `(m_total x n_samples)` (optionally appending a headcount-balance row), and applies
+/// Komlós unit-column normalization.
+pub fn standardize_for_komlos(
+    samples: &[f64],
+    n_samples: usize,
+    n_features: usize,
+    balance_size: bool,
+) -> Result<(Vec<f64>, usize, usize), &'static str> {
+    validate_matrix(samples, n_samples, n_features)?;
+    let m_total = n_features + usize::from(balance_size);
+    let mut flat = vec![0.0f64; m_total * n_samples];
+
+    for f in 0..n_features {
+        let mut mean = 0.0;
+        for j in 0..n_samples {
+            mean += samples[j * n_features + f];
+        }
+        mean /= n_samples as f64;
+
+        let mut var = 0.0;
+        for j in 0..n_samples {
+            let d = samples[j * n_features + f] - mean;
+            var += d * d;
+        }
+        var /= n_samples as f64;
+        let sd = var.sqrt();
+        let inv_sd = if sd > 1e-12 { 1.0 / sd } else { 0.0 };
+
+        let base = f * n_samples;
+        for j in 0..n_samples {
+            flat[base + j] = (samples[j * n_features + f] - mean) * inv_sd;
+        }
+    }
+
+    if balance_size {
+        let base = n_features * n_samples;
+        flat[base..base + n_samples].fill(1.0);
+    }
+
+    let norm = normalize_komlos_columns(&flat, m_total, n_samples)?;
+    Ok((norm, m_total, n_samples))
+}
+
+/// Assigns each of `n_samples` rows (in a row-major `n_samples x n_features` matrix)
+/// to `+1` or `-1` with target `+1` fraction `ratio in (0, 1)`.
+#[allow(clippy::too_many_arguments)]
+pub fn assign_groups(
+    samples: &[f64],
+    n_samples: usize,
+    n_features: usize,
+    method: SplitMethod,
+    ratio: f64,
+    seed: u64,
+    step_size: f64,
+    balance_size: bool,
+) -> Result<Vec<i8>, &'static str> {
+    if !ratio.is_finite() || ratio <= 0.0 || ratio >= 1.0 {
+        return Err("ratio must be strictly between 0.0 and 1.0");
+    }
+    let (flat, m_total, n) = standardize_for_komlos(samples, n_samples, n_features, balance_size)?;
+    let resolved = match method {
+        SplitMethod::Auto => {
+            if n_features >= 4 * n {
+                SplitMethod::GuoFangLu
+            } else {
+                SplitMethod::GramSchmidt
+            }
+        }
+        other => other,
+    };
+
+    match resolved {
+        SplitMethod::GuoFangLu => guo_fang_lu_walk(
+            &flat,
+            m_total,
+            n,
+            GflConfig {
+                step_size,
+                ratio,
+                seed,
+                ..GflConfig::default()
+            },
+        ),
+        SplitMethod::GramSchmidt => gram_schmidt_walk_with_ratio(&flat, m_total, n, ratio, seed),
+        SplitMethod::Greedy => greedy_split(&flat, m_total, n),
+        SplitMethod::Random => {
+            let mut rng = Rng64::new(seed);
+            Ok((0..n)
+                .map(|_| if rng.next_f64() < ratio { 1 } else { -1 })
+                .collect())
+        }
+        SplitMethod::Auto => unreachable!(),
+    }
+}
+
+/// Splits `n_samples` rows into `k >= 2` equally sized, covariate-balanced arms (`0..k`).
+///
+/// Works for any `k >= 2` (including non-powers of 2 such as 3, 5, 10) via recursive
+/// ratio-weighted Komlós / Gram-Schmidt splits.
+#[allow(clippy::too_many_arguments)]
+pub fn split_k(
+    samples: &[f64],
+    n_samples: usize,
+    n_features: usize,
+    k: usize,
+    method: SplitMethod,
+    seed: u64,
+    step_size: f64,
+    balance_size: bool,
+) -> Result<Vec<usize>, &'static str> {
+    validate_matrix(samples, n_samples, n_features)?;
+    if k < 2 {
+        return Err("k must be >= 2");
+    }
+    if n_samples < k {
+        return Err("n_samples must be >= k");
+    }
+
+    let resolved = match method {
+        SplitMethod::Auto => {
+            if n_features >= 4 * n_samples {
+                SplitMethod::GuoFangLu
+            } else {
+                SplitMethod::GramSchmidt
+            }
+        }
+        other => other,
+    };
+
+    #[allow(clippy::too_many_arguments)]
+    fn recurse(
+        samples: &[f64],
+        n_features: usize,
+        indices: &[usize],
+        arms: usize,
+        base_arm: usize,
+        method: SplitMethod,
+        seed: u64,
+        step_size: f64,
+        balance_size: bool,
+        labels: &mut [usize],
+    ) -> Result<(), &'static str> {
+        if arms == 1 {
+            for &idx in indices {
+                labels[idx] = base_arm;
+            }
+            return Ok(());
+        }
+        let left_arms = arms / 2;
+        let right_arms = arms - left_arms;
+        let sub_ratio = (left_arms as f64) / (arms as f64);
+
+        let mut sub_samples = Vec::with_capacity(indices.len() * n_features);
+        for &idx in indices {
+            sub_samples.extend_from_slice(&samples[idx * n_features..(idx + 1) * n_features]);
+        }
+
+        let signs = assign_groups(
+            &sub_samples,
+            indices.len(),
+            n_features,
+            method,
+            sub_ratio,
+            seed,
+            step_size,
+            balance_size,
+        )?;
+
+        let mut left_idx: Vec<usize> = Vec::new();
+        let mut right_idx: Vec<usize> = Vec::new();
+        for (&idx, &s) in indices.iter().zip(signs.iter()) {
+            if s == 1 {
+                left_idx.push(idx);
+            } else {
+                right_idx.push(idx);
+            }
+        }
+        if left_idx.len() < left_arms || right_idx.len() < right_arms {
+            let cut = ((indices.len() as f64 * sub_ratio).round() as usize)
+                .clamp(left_arms, indices.len() - right_arms);
+            left_idx = indices[..cut].to_vec();
+            right_idx = indices[cut..].to_vec();
+        }
+
+        recurse(
+            samples,
+            n_features,
+            &left_idx,
+            left_arms,
+            base_arm,
+            method,
+            seed.wrapping_mul(31).wrapping_add(1),
+            step_size,
+            balance_size,
+            labels,
+        )?;
+        recurse(
+            samples,
+            n_features,
+            &right_idx,
+            right_arms,
+            base_arm + left_arms,
+            method,
+            seed.wrapping_mul(31).wrapping_add(2),
+            step_size,
+            balance_size,
+            labels,
+        )
+    }
+
+    let all_indices: Vec<usize> = (0..n_samples).collect();
+    let mut labels = vec![0usize; n_samples];
+    recurse(
+        samples,
+        n_features,
+        &all_indices,
+        k,
+        0,
+        resolved,
+        seed,
+        step_size,
+        balance_size,
+        &mut labels,
+    )?;
+    Ok(labels)
+}
+
+/// Computes absolute Standardized Mean Difference (SMD) per feature between two index sets.
+pub fn compute_smd(
+    samples: &[f64],
+    n_samples: usize,
+    n_features: usize,
+    idx_a: &[usize],
+    idx_b: &[usize],
+) -> Result<BalanceMetrics, &'static str> {
+    validate_matrix(samples, n_samples, n_features)?;
+    if idx_a.is_empty() || idx_b.is_empty() {
+        return Err("both groups must be non-empty to compute SMD");
+    }
+
+    let mut per_feature = Vec::with_capacity(n_features);
+    let mut max_smd = 0.0f64;
+    let mut sum_smd = 0.0f64;
+
+    for f in 0..n_features {
+        let mean_a = idx_a
+            .iter()
+            .map(|&j| samples[j * n_features + f])
+            .sum::<f64>()
+            / (idx_a.len() as f64);
+        let mean_b = idx_b
+            .iter()
+            .map(|&j| samples[j * n_features + f])
+            .sum::<f64>()
+            / (idx_b.len() as f64);
+
+        let var_a = idx_a
+            .iter()
+            .map(|&j| {
+                let d = samples[j * n_features + f] - mean_a;
+                d * d
+            })
+            .sum::<f64>()
+            / (idx_a.len().saturating_sub(1).max(1) as f64);
+        let var_b = idx_b
+            .iter()
+            .map(|&j| {
+                let d = samples[j * n_features + f] - mean_b;
+                d * d
+            })
+            .sum::<f64>()
+            / (idx_b.len().saturating_sub(1).max(1) as f64);
+
+        let pooled_sd = (0.5 * (var_a + var_b)).sqrt();
+        let smd = if pooled_sd > 1e-12 {
+            (mean_a - mean_b).abs() / pooled_sd
+        } else {
+            0.0
+        };
+        if smd > max_smd {
+            max_smd = smd;
+        }
+        sum_smd += smd;
+        per_feature.push(smd);
+    }
+
+    Ok(BalanceMetrics {
+        max_smd,
+        mean_smd: sum_smd / (n_features as f64),
+        per_feature_smd: per_feature,
+    })
+}
+
+// ============================================================================
 // Python (PyO3) Bindings
 // ============================================================================
 
@@ -1053,6 +1370,36 @@ fn py_rademacher_split(n: usize, seed: u64) -> Vec<i8> {
 }
 
 #[cfg(feature = "python")]
+#[pyfunction]
+#[pyo3(signature = (samples, n_samples, n_features, k, method = "auto", seed = 42, step_size = 2.0, balance_size = true))]
+#[allow(clippy::too_many_arguments)]
+fn py_split_k(
+    samples: Vec<f64>,
+    n_samples: usize,
+    n_features: usize,
+    k: usize,
+    method: &str,
+    seed: u64,
+    step_size: f64,
+    balance_size: bool,
+) -> PyResult<Vec<usize>> {
+    let m = match method.to_lowercase().as_str() {
+        "auto" => SplitMethod::Auto,
+        "gfl" | "guo_fang_lu" => SplitMethod::GuoFangLu,
+        "gsw" | "gram_schmidt" => SplitMethod::GramSchmidt,
+        "greedy" => SplitMethod::Greedy,
+        "random" | "rademacher" => SplitMethod::Random,
+        _ => {
+            return Err(pyo3::exceptions::PyValueError::new_err(
+                "unknown method; expected auto, gfl, gsw, greedy, or random",
+            ))
+        }
+    };
+    split_k(&samples, n_samples, n_features, k, m, seed, step_size, balance_size)
+        .map_err(pyo3::exceptions::PyValueError::new_err)
+}
+
+#[cfg(feature = "python")]
 #[pymodule]
 fn _komlos_split(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(py_guo_fang_lu, m)?)?;
@@ -1061,6 +1408,7 @@ fn _komlos_split(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(py_discrepancy_inf, m)?)?;
     m.add_function(wrap_pyfunction!(py_normalize_komlos_columns, m)?)?;
     m.add_function(wrap_pyfunction!(py_rademacher_split, m)?)?;
+    m.add_function(wrap_pyfunction!(py_split_k, m)?)?;
     Ok(())
 }
 
@@ -1101,6 +1449,46 @@ mod tests {
 
         assert!(d_gfl < d_rand, "expected GFL ({d_gfl}) < Rademacher ({d_rand})");
         assert!(d_gsw < d_rand, "expected GSW ({d_gsw}) < Rademacher ({d_rand})");
+    }
+
+    #[test]
+    fn rust_high_level_split_k_and_smd_parity() {
+        let n = 160;
+        let m = 12;
+        let mut rng = Rng64::new(777);
+        let samples: Vec<f64> = (0..n * m).map(|_| rng.next_signed_f64() * 5.0).collect();
+
+        // 80/20 ratio split in native Rust
+        let signs = assign_groups(&samples, n, m, SplitMethod::Auto, 0.8, 42, 2.0, true).unwrap();
+        let idx_a: Vec<usize> = signs
+            .iter()
+            .enumerate()
+            .filter(|&(_, &s)| s == 1)
+            .map(|(i, _)| i)
+            .collect();
+        let idx_b: Vec<usize> = signs
+            .iter()
+            .enumerate()
+            .filter(|&(_, &s)| s == -1)
+            .map(|(i, _)| i)
+            .collect();
+        assert!(idx_a.len() >= 115 && idx_a.len() <= 140);
+        let smd = compute_smd(&samples, n, m, &idx_a, &idx_b).unwrap();
+        assert!(
+            smd.max_smd < 0.25,
+            "expected tight SMD on 80/20 split, got {}",
+            smd.max_smd
+        );
+
+        // Multi-arm k=3, 4, 5 in native Rust
+        for k in [3usize, 4, 5] {
+            let labels = split_k(&samples, n, m, k, SplitMethod::Auto, 42, 2.0, true).unwrap();
+            assert_eq!(labels.len(), n);
+            for arm in 0..k {
+                let count = labels.iter().filter(|&&l| l == arm).count();
+                assert!(count > 0, "arm {arm} empty for k={k}");
+            }
+        }
     }
 
     #[test]
