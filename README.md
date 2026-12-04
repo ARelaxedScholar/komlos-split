@@ -55,6 +55,28 @@ Full reproducible table in [`BENCHMARK_STUDY.md`](BENCHMARK_STUDY.md), averaged 
 - **Rust (`src/lib.rs`, `proptest`, 0 `unsafe`):** Rejects `NaN` / `±Inf`, tests subnormals and `-0.0`, verifies Theorems 4 and 5 numerically in `f64`, and property-tests all 4 algorithms.
 - **Scope note:** Continuous-time Itô stochastic calculus is proved in `arXiv:2609.33215`; Dafny proves all discrete/algebraic lemmas over exact `real`/`nat`, while the discretized `f64` Rust linear algebra is property-tested. See [`AUDIT_DOSSIER.md`](AUDIT_DOSSIER.md).
 
+## Python Quickstart (Drop-In A/B & Train/Val Splitter)
+
+Works directly on **pandas DataFrames**, **Polars DataFrames**, **NumPy arrays**, and Python lists, automatically z-scoring heterogeneous features, routing `method="auto"` to `gfl` (`n_features >= 4 * n_samples`) or `gsw` otherwise, and computing Standardized Mean Difference (SMD) diagnostics:
+
+```python
+import pandas as pd
+import komlos_split
+
+control, treatment, report = komlos_split.split_ab(
+    df,                       # pandas / Polars DataFrame or 2D NumPy array
+    method="auto",            # auto-routes: gfl for m >= 4n, gsw for n > m
+    return_report=True,
+)
+print(report.summary())
+```
+
+Verified output from `examples/ab_test_demo.py` (256 users × 24 mixed covariates, 20 simulated A/B trials):
+- **Max SMD:** `0.0502` vs. `0.3039` random (**−83.5%**, well below the `0.10` clinical balance threshold).
+- **Mean SMD:** `0.0206` vs. `0.0904` random.
+- **ATE Estimation RMSE:** `0.1479` vs. `0.5196` random (**91.9% variance reduction**).
+- **High-dimensional trial (64 patients × 320 biomarkers, `auto -> gfl`):** Max SMD `0.5815` vs. `0.7316` random (−20.5%).
+
 ## Usage
 
 ```bash

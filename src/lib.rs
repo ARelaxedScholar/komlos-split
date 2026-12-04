@@ -1002,12 +1002,27 @@ fn py_discrepancy_inf(a: Vec<f64>, m: usize, n: usize, x: Vec<i8>) -> PyResult<f
 }
 
 #[cfg(feature = "python")]
+#[pyfunction]
+fn py_normalize_komlos_columns(a: Vec<f64>, m: usize, n: usize) -> PyResult<Vec<f64>> {
+    normalize_komlos_columns(&a, m, n).map_err(pyo3::exceptions::PyValueError::new_err)
+}
+
+#[cfg(feature = "python")]
+#[pyfunction]
+#[pyo3(signature = (n, seed = 42))]
+fn py_rademacher_split(n: usize, seed: u64) -> Vec<i8> {
+    rademacher_split(n, seed)
+}
+
+#[cfg(feature = "python")]
 #[pymodule]
 fn _komlos_split(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(py_guo_fang_lu, m)?)?;
     m.add_function(wrap_pyfunction!(py_gram_schmidt_walk, m)?)?;
     m.add_function(wrap_pyfunction!(py_greedy_split, m)?)?;
     m.add_function(wrap_pyfunction!(py_discrepancy_inf, m)?)?;
+    m.add_function(wrap_pyfunction!(py_normalize_komlos_columns, m)?)?;
+    m.add_function(wrap_pyfunction!(py_rademacher_split, m)?)?;
     Ok(())
 }
 
