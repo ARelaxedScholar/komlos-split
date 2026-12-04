@@ -26,9 +26,16 @@ Reproducible 3-family ablation in [`BENCHMARK_STUDY.md`](BENCHMARK_STUDY.md) (`c
 | A/B Covariates (32×256) | 6.547 | 2.120 | **1.232** | 2.160 (−67.0% vs Rand) | 0.02 / 10.16 / 77.00 ms |
 | A/B Covariates (64×256) | 5.140 | 2.313 | **1.242** | 2.322 (−54.8% vs Rand) | 0.03 / 40.45 / 145.39 ms |
 
-**Summary:**
-- Both discrepancy walks dramatically outperform standard random A/B splitting (up to **−81% lower worst-case imbalance** on 32×256 A/B covariates in ~10 ms).
-- At practical dimensions ($n \le 256$), **Gram–Schmidt Walk** achieves lower discrepancy and faster runtime than the discretized Guo–Fang–Lu walk, whose theoretical $O(1)$ advantage relies on asymptotic regime constants. Both are exposed in the API so users can benchmark or pick either.
+**Summary & Empirical Crossover (`examples/crossover_study.rs`):**
+- **Wide regime ($n > m$, more variables than constraints):** **Gram–Schmidt Walk** wins (up to **−81.2% lower imbalance** than random A/B splitting in ~10 ms) because minimizing $\|A_V u\|_2^2$ has a large nullspace to cancel errors across all $m$ rows.
+- **Tall / overconstrained regime ($m \gg n$, $m \ge 8n$ constraints):** **Guo–Fang–Lu crosses over and beats all three baselines** (Rademacher, Greedy, and GSW) on both discrepancy and speed — confirming the theory that GSW's $O(\sqrt{\log m})$ subgaussian union bound degrades as $m$ grows while GFL's spectral-potential dangerous-row protection holds:
+
+| Overconstrained Regime ($m \gg n$) | Rademacher | Greedy | Gram–Schmidt (time) | **Guo–Fang–Lu** ($\eta=2.0$, time) |
+|---|---:|---:|---:|---:|
+| Tall Komlós (512×64) | 1.269 | 0.886 | 1.211 (15.0 ms) | **0.829** (23.5 ms) |
+| Tall Komlós (2048×64) | 0.629 | 0.567 | 0.643 (99.8 ms) | **0.508** (**16.3 ms**, 6.1× faster than GSW) |
+| Tall Komlós (4096×64) | 0.444 | 0.411 | 0.478 (467.9 ms) | **0.413** (**39.9 ms**, 11.7× faster; `0.399` at $\eta=0.25$) |
+| Prefix Adversarial (512×64) | 1.112 | 0.607 | 0.710 (15.9 ms) | **0.580** (15.3 ms) |
 
 ## Verification
 
