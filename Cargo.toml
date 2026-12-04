@@ -4,8 +4,12 @@ version = "0.1.0"
 edition = "2021"
 description = "Dafny-verified Komlos discrepancy rounding (Guo-Fang-Lu spectral-potential walk, arXiv:2609.33215) + Gram-Schmidt Walk"
 license = "MIT"
+readme = "README.md"
+repository = "https://github.com/ARelaxedScholar/komlos-split"
+homepage = "https://github.com/ARelaxedScholar/komlos-split"
 keywords = ["discrepancy", "komlos", "beck-fiala", "optimization", "dafny"]
 categories = ["algorithms", "mathematics", "science"]
+exclude = ["CRUCIBLE_REPORT.json", "AUDIT_REPORT.json", "FACTORY_SPEC.json", "python/", "tests/", "pyproject.toml", ".github/"]
 
 [lib]
 name = "komlos_split"
