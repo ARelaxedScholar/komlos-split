@@ -85,16 +85,28 @@ module GuoFangLuCompleteProof {
       var n := |xs| - 1;
       MarkovCountingBound(xs[..n], thresh);
       var k := CountAtLeast(xs[..n], thresh);
-      var c := k as real;
-      assert xs[n] >= 0.0;
+      assert SumReal(xs) == SumReal(xs[..n]) + xs[n];
       if xs[n] >= thresh {
         assert CountAtLeast(xs, thresh) == k + 1;
-        assert ((k + 1) as real) == c + 1.0;
-        assert thresh * (c + 1.0) == thresh * c + thresh;
-        assert thresh * (CountAtLeast(xs, thresh) as real) <= SumReal(xs[..n]) + xs[n];
+        assert ((k + 1) as real) == (k as real) + 1.0;
+        calc {
+          thresh * (CountAtLeast(xs, thresh) as real);
+          == thresh * ((k + 1) as real);
+          == thresh * ((k as real) + 1.0);
+          == thresh * (k as real) + thresh * 1.0;
+          == thresh * (k as real) + thresh;
+          <= SumReal(xs[..n]) + xs[n];
+          == SumReal(xs);
+        }
       } else {
         assert CountAtLeast(xs, thresh) == k;
-        assert thresh * (CountAtLeast(xs, thresh) as real) <= SumReal(xs[..n]) + xs[n];
+        calc {
+          thresh * (CountAtLeast(xs, thresh) as real);
+          == thresh * (k as real);
+          <= SumReal(xs[..n]);
+          <= SumReal(xs[..n]) + xs[n];
+          == SumReal(xs);
+        }
       }
     }
   }
