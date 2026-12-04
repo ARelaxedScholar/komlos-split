@@ -5,9 +5,14 @@ build-backend = "maturin"
 [project]
 name = "komlos-split"
 version = "0.1.0"
-description = "Komlos discrepancy rounding (Guo-Fang-Lu spectral-potential walk, arXiv:2609.33215) in Rust + Python"
+description = "Covariate-balanced A/B & train/val splitting via Guo-Fang-Lu Komlos Discrepancy (arXiv:2609.23540 / arXiv:2609.33215) and Gram-Schmidt Walk"
+readme = "README.md"
 requires-python = ">=3.10"
 license = { text = "MIT" }
+
+[project.urls]
+Homepage = "https://github.com/ARelaxedScholar/komlos-split"
+Repository = "https://github.com/ARelaxedScholar/komlos-split"
 
 [tool.maturin]
 features = ["python"]
